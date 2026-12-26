@@ -147,18 +147,31 @@ private fun AmpApp(database: AmpDatabase) {
                         }
                     }
                     val forecast = AmpForecaster.forecast(history)
+                    val savedForecast = database.latestForecast(product.id)
+                    val accuracy = database.forecastAccuracy(product.id)
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("NEXT-WEEK ESTIMATE", fontWeight = FontWeight.Bold)
-                            if (forecast == null) {
+                            Text("SAVED NEXT-WEEK PREDICTION", fontWeight = FontWeight.Bold)
+                            if (savedForecast != null) {
+                                Text(money(savedForecast.predictedCents), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                Text("Expected ${formatDate(savedForecast.targetAt)} · range ${money(savedForecast.lowerCents)}–${money(savedForecast.upperCents)}", color = Color.LightGray)
+                                if (savedForecast.status == "evaluated" && savedForecast.actualCents != null) {
+                                    Text("Checked: actual ${money(savedForecast.actualCents)} · error ${money(kotlin.math.abs(savedForecast.errorCents ?: 0))} ${if ((savedForecast.errorCents ?: 0) >= 0) "underpredicted" else "overpredicted"}",
+                                        color = Color(0xFF83D6B5))
+                                } else Text("Awaiting next observation · model ${savedForecast.modelVersion}", color = Color(0xFF9BC5FF))
+                            } else if (forecast == null) {
                                 Text("Insufficient history", color = Color(0xFFFFD18A))
                                 Text("Import dated observations before AMP calculates a forecast.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                             } else {
                                 Text(money(forecast.expectedCents), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                                 Text("Indicative range: ${money(forecast.lowerCents)}–${money(forecast.upperCents)}", color = Color.LightGray)
-                                Text("${forecast.confidence} confidence · ${forecast.sampleCount} observations", color = Color(0xFF9BC5FF))
-                                Text(forecast.method, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                                Text("Not yet saved as a weekly prediction. Import a current observation to establish the forecast cycle.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                             }
+                            if (accuracy.evaluatedCount > 0) {
+                                Text("Feedback: ${accuracy.evaluatedCount} checks · MAE ${money(accuracy.maeCents!!.toInt())} · RMSE ${money(accuracy.rmseCents!!.toInt())}",
+                                    color = Color(0xFF83D6B5), style = MaterialTheme.typography.bodySmall)
+                                Text("Mean error ${money(accuracy.meanErrorCents!!.toInt())} (positive = AMP underpredicted)", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                            } else Text("No completed forecast checks yet; corrections begin after the next weekly observation.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     Text("OBSERVATION HISTORY", fontWeight = FontWeight.Bold)
