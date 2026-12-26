@@ -312,3 +312,5 @@ private fun ProductCard(product: AmpProduct, latest: PriceObservation?, onClick:
 private fun money(cents: Int): String = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-AU")).format(cents / 100.0)
 private fun formatDate(timestamp: Long): String = SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag("en-AU")).format(Date(timestamp))
 
+
+private fun formatDateTime(timestamp: Long): String = SimpleDateFormat("dd MMM yyyy, h:mm a", Locale.forLanguageTag("en-AU")).format(Date(timestamp))
