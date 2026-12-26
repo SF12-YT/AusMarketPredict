@@ -258,7 +258,7 @@ private class ScavioClient(private val apiKey: String) {
         try {
             connection.requestMethod = "POST"
             connection.connectTimeout = 10_000
-            connection.readTimeout = 25_000
+            connection.readTimeout = 15_000
             connection.doOutput = true
             connection.setRequestProperty("Authorization", "Bearer " + apiKey)
             connection.setRequestProperty("Content-Type", "application/json")
