@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val database = AmpDatabase(applicationContext)
+        SyncScheduler.ensureWeeklyIfReady(applicationContext)
         setContent { AmpApp(database) }
     }
 }
@@ -36,6 +37,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AmpApp(database: AmpDatabase) {
     val context = LocalContext.current
+    var showSettings by remember { mutableStateOf(false) }
+    var apiConfigured by remember { mutableStateOf(ApiKeyStore(context).isConfigured()) }
+    var feedsEnabled by remember { mutableStateOf(AmpSyncSettings(context).anyRetailerEnabled()) }
+    var syncMessage by remember { mutableStateOf(SyncStatusStore(context).message()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            syncMessage = SyncStatusStore(context).message()
+            delay(1200)
+        }
+    }
     var retailer by remember { mutableStateOf(Retailer.COLES) }
     var query by remember { mutableStateOf("") }
     var products by remember { mutableStateOf(database.search(retailer, "")) }
@@ -91,6 +102,33 @@ private fun AmpApp(database: AmpDatabase) {
                 modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF172536)),
+                    border = BorderStroke(1.dp, Color(0xFF2C425D))
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("PRICE DATA", color = Color(0xFF9BC5FF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("Live feed and weekly history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(syncMessage, color = Color(0xFFD0DCEC), style = MaterialTheme.typography.bodySmall)
+                        Text("Target: up to 250 products per enabled retailer · Wednesdays at 8:00 AM local time", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (!apiConfigured || !feedsEnabled) showSettings = true
+                                    else {
+                                        SyncScheduler.enqueueNow(context)
+                                        syncMessage = "Manual sync queued; waiting for an internet connection."
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (apiConfigured && feedsEnabled) "Sync now" else "Connect feed") }
+                            OutlinedButton(onClick = { showSettings = true }) { Text("Settings") }
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     RetailerChip("Coles", retailer == Retailer.COLES, Modifier.weight(1f)) {
                         retailer = Retailer.COLES; selected = null; query = ""; products = database.search(Retailer.COLES, "")
@@ -193,6 +231,18 @@ private fun AmpApp(database: AmpDatabase) {
                 }
             }
         }
+    }
+
+    if (showSettings) {
+        SyncSettingsDialog(
+            onDismiss = { showSettings = false },
+            onSaved = {
+                apiConfigured = ApiKeyStore(context).isConfigured()
+                feedsEnabled = AmpSyncSettings(context).anyRetailerEnabled()
+                syncMessage = SyncStatusStore(context).message()
+                showSettings = false
+            }
+        )
     }
 }
 
