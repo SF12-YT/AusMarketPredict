@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ampAlias = System.getenv("AMP_ALIAS")
+val ampKeyPassword = System.getenv("AMP_KEYPWD")
+val ampStorePassword = System.getenv("AMP_STOREPWD")
+val ampStorePath = System.getenv("AMP_STORE_FILE")
+val ampSigningConfigured = listOf(ampAlias, ampKeyPassword, ampStorePassword, ampStorePath)
+    .all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.sf12.amp"
     compileSdk = 35
@@ -16,9 +23,23 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        if (ampSigningConfigured) {
+            create("ampRelease") {
+                storeFile = file(ampStorePath!!)
+                storePassword = ampStorePassword
+                keyAlias = ampAlias
+                keyPassword = ampKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (ampSigningConfigured) {
+                signingConfig = signingConfigs.getByName("ampRelease")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
