@@ -117,6 +117,7 @@ fun SyncSettingsDialog(
                         keyStore.clear()
                         apiKey = ""
                         SyncScheduler.ensureWeeklyIfReady(context)
+                        onSaved()
                     }) { Text("Remove saved API key") }
                 }
             }
