@@ -53,7 +53,7 @@ private fun AmpApp(database: AmpDatabase) {
     var products by remember { mutableStateOf(database.search(retailer, "")) }
     var selected by remember { mutableStateOf<AmpProduct?>(null) }
     var history by remember { mutableStateOf<List<PriceObservation>>(emptyList()) }
-    var notice by remember { mutableStateOf("No live feed connected. Import a permitted price-data CSV to begin.") }
+    var notice by remember { mutableStateOf("Connect a provider in Settings or import a sourced CSV.") }
     var invalidRows by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(syncMessage) {
@@ -172,7 +172,7 @@ private fun AmpApp(database: AmpDatabase) {
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                             items(products, key = { it.id }) { product ->
-                                ProductCard(product) {
+                                ProductCard(product, database.latestObservation(product.id)) {
                                     selected = product
                                     history = database.history(product.id)
                                 }
@@ -280,15 +280,23 @@ private fun RetailerChip(label: String, selected: Boolean, modifier: Modifier = 
 }
 
 @Composable
-private fun ProductCard(product: AmpProduct, onClick: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun ProductCard(product: AmpProduct, latest: PriceObservation?, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        shape = RoundedCornerShape(15.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))
+    ) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(product.name, fontWeight = FontWeight.SemiBold)
                 Text(product.brand ?: "Brand not supplied", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
                 Text(product.unit ?: "Unit not supplied", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
             }
-            Text("View →", color = Color(0xFF9BC5FF))
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(latest?.let { money(it.priceCents) } ?: "—", color = Color(0xFF83D6B5), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                Text(latest?.let { formatDate(it.observedAt) } ?: "No price yet", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                Text("Details →", color = Color(0xFF9BC5FF), style = MaterialTheme.typography.labelSmall)
+            }
         }
     }
 }
