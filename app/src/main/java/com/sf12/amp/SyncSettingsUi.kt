@@ -110,7 +110,7 @@ fun SyncSettingsDialog(
 
                 HorizontalDivider()
                 Text(
-                    "Scavio is a third-party provider, not an official Coles or Woolworths API. Its terms say source-platform conditions still apply. The free allowance is 50 credits once; each search request costs one credit. AMP sends requests sequentially, at least five seconds apart, and targets up to 250 distinct products per enabled retailer.",
+                    "Scavio is a third-party provider, not an official retailer API. Its terms leave source-platform conditions with the user. The free allowance is 50 credits once, not weekly. AMP uses up to 10 one-credit searches per retailer per run (up to 20 credits for both), at least five seconds apart, to collect up to 250 distinct products per retailer.",
                 )
                 if (keyStore.isConfigured()) {
                     TextButton(onClick = {
