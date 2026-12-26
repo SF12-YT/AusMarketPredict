@@ -42,7 +42,7 @@ fun SyncSettingsDialog(onDismiss: () -> Unit, onSaved: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Direct retailer connections", fontWeight = FontWeight.SemiBold)
-                Text("AMP connects directly to Coles and Woolworths product-search interfaces. No Scavio account, API key or paid intermediary is used.")
+                Text("AMP requests product data directly from Coles and Woolworths. No third-party provider account or subscription is required.")
                 HorizontalDivider()
                 Text("Coles", fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
