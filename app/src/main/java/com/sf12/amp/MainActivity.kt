@@ -2,8 +2,10 @@ package com.sf12.amp
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,42 +18,47 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-
-private enum class Supermarket { COLES, WOOLWORTHS }
-
-private data class Product(
-    val name: String,
-    val brand: String,
-    val barcode: String,
-    val colesPrice: String,
-    val woolworthsPrice: String,
-    val unit: String
-)
-
-private val demoProducts = listOf(
-    Product("Full Cream Milk 2L", "Dairy Farmers", "9310012000012", "$3.50", "$3.50", "$1.75/L"),
-    Product("Rolled Oats 1kg", "Uncle Tobys", "9300605140018", "$4.80", "$5.00", "$0.48/100g"),
-    Product("Greek Yoghurt 1kg", "Farmers Union", "DEMO-YOGHURT-1KG", "$7.00", "$7.20", "$0.70/100g"),
-    Product("Bananas", "Fresh produce", "PRODUCE-BANANA", "$3.50/kg", "$3.90/kg", "per kg")
-)
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { AmpApp() }
+        setContent { AmpApp(AmpDatabase(applicationContext)) }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AmpApp() {
-    var selectedMarket by remember { mutableStateOf(Supermarket.COLES) }
+private fun AmpApp(database: AmpDatabase) {
+    var retailer by remember { mutableStateOf(Retailer.COLES) }
     var query by remember { mutableStateOf("") }
-    var selectedProduct by remember { mutableStateOf<Product?>(null) }
+    var products by remember { mutableStateOf(database.search(retailer, "")) }
+    var selected by remember { mutableStateOf<AmpProduct?>(null) }
+    var history by remember { mutableStateOf<List<PriceObservation>>(emptyList()) }
+    var notice by remember { mutableStateOf("No live feed connected. Import a permitted price-data CSV to begin.") }
+    var invalidRows by remember { mutableIntStateOf(0) }
 
-    val filtered = remember(query) {
-        demoProducts.filter {
-            it.name.contains(query, true) || it.brand.contains(query, true) || it.barcode.contains(query, true)
+    fun refresh() {
+        products = database.search(retailer, query)
+        selected?.let { history = database.history(it.id) }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val csv = this@AmpApp.contextResolverRead(uri)
+                val (rows, invalid) = AmpCsvImporter.parse(csv)
+                val matchingRetailerRows = rows.filter { it.retailer == retailer }
+                val result = database.importRows(matchingRetailerRows)
+                invalidRows = invalid + (rows.size - matchingRetailerRows.size)
+                notice = "Imported ${result.inserted} new ${retailer.display} observations; ${result.skippedDuplicatesOrInvalid + invalidRows} skipped."
+                refresh()
+            } catch (e: Exception) {
+                notice = "Import failed: ${e.message ?: "Could not read CSV"}"
+            }
         }
     }
 
@@ -79,78 +86,116 @@ private fun AmpApp() {
         ) { padding ->
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    MarketChip("Coles", selectedMarket == Supermarket.COLES, Modifier.weight(1f)) {
-                        selectedMarket = Supermarket.COLES
-                        selectedProduct = null
+                    RetailerChip("Coles", retailer == Retailer.COLES, Modifier.weight(1f)) {
+                        retailer = Retailer.COLES; selected = null; query = ""; refresh()
                     }
-                    MarketChip("Woolworths", selectedMarket == Supermarket.WOOLWORTHS, Modifier.weight(1f)) {
-                        selectedMarket = Supermarket.WOOLWORTHS
-                        selectedProduct = null
+                    RetailerChip("Woolworths", retailer == Retailer.WOOLWORTHS, Modifier.weight(1f)) {
+                        retailer = Retailer.WOOLWORTHS; selected = null; query = ""; refresh()
                     }
                 }
 
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = { query = it; products = database.search(retailer, it) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("Search products, brands or barcode") },
-                    placeholder = { Text("e.g. milk, oats, 9300…") }
+                    label = { Text("Search products, brands or barcode") }
                 )
 
-                if (selectedProduct == null) {
+                Button(
+                    onClick = { importLauncher.launch(arrayOf("text/*", "application/vnd.ms-excel", "text/csv")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Import price observations (CSV)") }
+
+                Text(notice, style = MaterialTheme.typography.bodySmall, color = Color(0xFFB8C7D9))
+
+                if (selected == null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("PRODUCT CATALOGUE", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text("${retailer.display.uppercase()} PRICE RECORDS", fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
-                        Text("${filtered.size} demo items", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                        Text("${products.size} products", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                     }
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(filtered) { product ->
-                            ProductCard(product, selectedMarket) { selectedProduct = product }
+                    if (products.isEmpty()) {
+                        EmptyState()
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            items(products, key = { it.id }) { product ->
+                                ProductCard(product) {
+                                    selected = product
+                                    history = database.history(product.id)
+                                }
+                            }
                         }
                     }
                 } else {
-                    val product = selectedProduct!!
-                    TextButton(onClick = { selectedProduct = null }) { Text("← Back to products") }
+                    val product = selected!!
+                    TextButton(onClick = { selected = null }) { Text("← Back to catalogue") }
                     Text(product.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(product.brand, color = Color.LightGray)
-                    PricePanel(
-                        market = if (selectedMarket == Supermarket.COLES) "Coles" else "Woolworths",
-                        price = if (selectedMarket == Supermarket.COLES) product.colesPrice else product.woolworthsPrice,
-                        unit = product.unit
-                    )
+                    Text(listOfNotNull(product.brand, product.unit, product.barcode?.let { "Barcode $it" }).joinToString(" · "), color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                    val latest = history.firstOrNull()
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("PRICE HISTORY", fontWeight = FontWeight.Bold)
-                            Text("Historical observations will appear after weekly collection begins.", color = Color.LightGray)
-                            Text("NEXT-WEEK FORECAST", fontWeight = FontWeight.Bold)
-                            Text("Insufficient historical data", color = Color(0xFFFFD18A))
-                            Text("AMP will not invent a prediction before enough observations exist.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("LATEST OBSERVED PRICE", style = MaterialTheme.typography.labelMedium, color = Color.LightGray)
+                            Text(latest?.let { money(it.priceCents) } ?: "No observations", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                            if (latest != null) Text("Observed ${formatDate(latest.observedAt)} · ${latest.source}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    Text("Barcode: ${product.barcode}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    val forecast = AmpForecaster.forecast(history)
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("NEXT-WEEK ESTIMATE", fontWeight = FontWeight.Bold)
+                            if (forecast == null) {
+                                Text("Insufficient history", color = Color(0xFFFFD18A))
+                                Text("Import dated observations before AMP calculates a forecast.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Text(money(forecast.expectedCents), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                Text("Indicative range: ${money(forecast.lowerCents)}–${money(forecast.upperCents)}", color = Color.LightGray)
+                                Text("${forecast.confidence} confidence · ${forecast.sampleCount} observations", color = Color(0xFF9BC5FF))
+                                Text(forecast.method, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    Text("OBSERVATION HISTORY", fontWeight = FontWeight.Bold)
+                    if (history.isEmpty()) Text("No historical prices recorded yet.", color = Color.Gray)
+                    else LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(history) { item ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(formatDate(item.observedAt), style = MaterialTheme.typography.bodyMedium)
+                                    Text(item.source + if (item.promo) " · promotion" else "", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text(money(item.priceCents), fontWeight = FontWeight.SemiBold)
+                            }
+                            HorizontalDivider(color = Color(0xFF303B4B))
+                        }
+                    }
                 }
-
-                Text(
-                    "Prototype catalogue · illustrative values only · not live supermarket prices",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.Gray
-                )
             }
         }
     }
 }
 
 @Composable
-private fun MarketChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun EmptyState() {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("No observed prices yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("AMP no longer displays invented sample prices. Import a CSV containing real observations for this supermarket. Each dated observation is retained for historical analysis.", color = Color.LightGray)
+            Text("Required CSV columns: retailer, product_key, name, price, observed_at", color = Color(0xFF9BC5FF), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun RetailerChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Surface(
         modifier = modifier.clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = if (selected) Color(0xFF24466D) else Color(0xFF171E29),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) Color(0xFF83B7FF) else Color(0xFF303B4B))
+        border = BorderStroke(1.dp, if (selected) Color(0xFF83B7FF) else Color(0xFF303B4B))
     ) {
         Box(Modifier.padding(vertical = 13.dp), contentAlignment = Alignment.Center) {
             Text(label, fontWeight = FontWeight.SemiBold)
@@ -159,30 +204,22 @@ private fun MarketChip(label: String, selected: Boolean, modifier: Modifier = Mo
 }
 
 @Composable
-private fun ProductCard(product: Product, market: Supermarket, onClick: () -> Unit) {
-    val price = if (market == Supermarket.COLES) product.colesPrice else product.woolworthsPrice
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))
-    ) {
+private fun ProductCard(product: AmpProduct, onClick: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(product.name, fontWeight = FontWeight.SemiBold)
-                Text(product.brand, style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
-                Text(product.unit, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Text(product.brand ?: "Brand not supplied", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                Text(product.unit ?: "Unit not supplied", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
             }
-            Text(price, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF9BC5FF))
+            Text("View →", color = Color(0xFF9BC5FF))
         }
     }
 }
 
-@Composable
-private fun PricePanel(market: String, price: String, unit: String) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171E29))) {
-        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(market.uppercase(), style = MaterialTheme.typography.labelMedium, color = Color.LightGray)
-            Text(price, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text(unit, color = Color.LightGray)
-        }
-    }
-}
+private fun money(cents: Int): String = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-AU")).format(cents / 100.0)
+private fun formatDate(timestamp: Long): String = SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag("en-AU")).format(Date(timestamp))
+
+private fun MainActivity.contextResolverRead(uri: android.net.Uri): String =
+    contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        ?: error("Unable to open selected file")
