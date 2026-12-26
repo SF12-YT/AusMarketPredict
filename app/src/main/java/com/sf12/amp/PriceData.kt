@@ -72,7 +72,7 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
               price_cents INTEGER NOT NULL CHECK(price_cents >= 0),
               was_price_cents INTEGER,
               promo INTEGER NOT NULL DEFAULT 0,
-              store_code TEXT,
+              store_code TEXT NOT NULL DEFAULT '',
               source TEXT NOT NULL,
               UNIQUE(product_id, observed_at, store_code)
             )
