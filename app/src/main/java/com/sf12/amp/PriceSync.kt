@@ -155,8 +155,8 @@ private class RetailerClient {
         val encoded = java.net.URLEncoder.encode(query, "UTF-8")
         val url = "https://www.coles.com.au/_next/data/" + buildId +
             "/en/search/products.json?q=" + encoded + "&page=" + page
-        val raw = request(url, "GET")
-        val rows = parseRows(raw, Retailer.COLES, storeId)
+        val raw = request(url, "GET", null, "https://www.coles.com.au/search/products?q=" + encoded)
+        val rows = parseRows(raw, Retailer.COLES, "ONLINE")
         return RetailerPage(rows, rows.size >= 48)
     }
 
