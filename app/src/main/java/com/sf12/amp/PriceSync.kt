@@ -166,7 +166,7 @@ internal object ColesBuildIdExtractor {
             listOf("waiting room", "virtual queue", "queue-it").any { body.contains(it) } ->
                 "Coles returned its online waiting-room page instead of storefront data; retry later."
             else ->
-                "Coles homepage response (\${html.length} characters) did not contain a recognised Next.js build ID."
+                "Coles homepage response (${html.length} characters) did not contain a recognised Next.js build ID."
         }
     }
 }
