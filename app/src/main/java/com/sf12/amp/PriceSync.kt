@@ -217,10 +217,10 @@ private class ScavioClient(private val apiKey: String) {
             val productKey = when (retailer) {
                 Retailer.COLES -> item.optString("product_id").ifBlank { item.optString("id") }
                 Retailer.WOOLWORTHS -> item.optString("stockcode").ifBlank { item.optString("product_id") }
-            }
+            }.trim()
             val name = item.optString("name").trim()
             val priceCents = cents(item, "price")
-            if (productKey.isBlank() || name.isBlank() || priceCents == null) continue
+            if (productKey.isBlank() || productKey == "null" || name.isBlank() || name == "null" || priceCents == null) continue
             val wasPriceCents = cents(item, "was_price")
             val promoTags = item.optJSONArray("promo_tags")
                 ?: item.optJSONArray("promotion_tags")
