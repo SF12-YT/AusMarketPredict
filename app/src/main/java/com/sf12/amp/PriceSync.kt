@@ -368,33 +368,35 @@ class PriceSyncWorker(
             "pasta", "rice", "cereal", "cleaning", "toilet paper"
         )
         val products = linkedMapOf<String, ImportedPrice>()
+        val extraPages = mutableListOf<Pair<String, Int>>()
         var requestCount = 0
         var lastRequestStartedAt = 0L
         val maxRequests = 10
 
+        // First pass deliberately samples different aisles rather than taking all 250
+        // records from a single broad search such as milk.
         for (query in queries) {
-            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= maxRequests || isStopped) break
+            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= 8 || isStopped) break
             waitForRequestSlot(lastRequestStartedAt)
             lastRequestStartedAt = System.currentTimeMillis()
             val page = client.search(retailer, query, 1, colesStoreId)
             requestCount++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
-            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS) break
+            if (page.hasMore && page.maxPage > 1) extraPages += query to page.maxPage
+        }
 
-            // Page through the same query only when it can still contribute new products
-            // and we have room under the conservative per-retailer request budget.
-            var pageNumber = 2
-            while (
-                page.hasMore && pageNumber <= page.maxPage &&
-                products.size < CollectionPolicy.LOGICAL_BATCH_PRODUCTS &&
-                requestCount < maxRequests && !isStopped
-            ) {
-                waitForRequestSlot(lastRequestStartedAt)
-                lastRequestStartedAt = System.currentTimeMillis()
-                val next = client.search(retailer, query, pageNumber, colesStoreId)
-                requestCount++
-                next.rows.forEach { products.putIfAbsent(it.productKey, it) }
-                pageNumber++
+        // If overlapping search results leave the catalogue short, use at most two
+        // additional pages while respecting the ten-request ceiling per retailer.
+        for ((query, maxPage) in extraPages) {
+            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= maxRequests || isStopped) break
+            waitForRequestSlot(lastRequestStartedAt)
+            lastRequestStartedAt = System.currentTimeMillis()
+            val next = client.search(retailer, query, 2, colesStoreId)
+            requestCount++
+            next.rows.forEach { products.putIfAbsent(it.productKey, it) }
+            if (maxPage > 2 && products.size < CollectionPolicy.LOGICAL_BATCH_PRODUCTS) {
+                // A single third page may be useful, but never consume the whole sync on one aisle.
+                extraPages.add(query to maxPage)
             }
         }
         return products.values.take(CollectionPolicy.LOGICAL_BATCH_PRODUCTS)
