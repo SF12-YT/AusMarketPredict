@@ -14,7 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier\nimport androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,7 +34,8 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AmpApp(database: AmpDatabase) {
-    val context = LocalContext.current\n    var retailer by remember { mutableStateOf(Retailer.COLES) }
+    val context = LocalContext.current
+    var retailer by remember { mutableStateOf(Retailer.COLES) }
     var query by remember { mutableStateOf("") }
     var products by remember { mutableStateOf(database.search(retailer, "")) }
     var selected by remember { mutableStateOf<AmpProduct?>(null) }
