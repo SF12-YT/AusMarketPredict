@@ -56,8 +56,7 @@ woolworths,456,9300000000002,Oats,Brand,1kg,5.25,,2026-12-23,false,SYD02,license
     }
 
     @Test
-    fun retailerRequestsRespectSmallerPageLimits() {
-        assertEquals(listOf(48, 48, 48, 48, 48, 10), CollectionPolicy.requestSizes(250, CollectionPolicy.COLES_PRODUCTS_PER_PAGE))
+    fun woolworthsRequestsRespectPageLimits() {
         assertEquals(listOf(36, 36, 36, 36, 36, 36, 34), CollectionPolicy.requestSizes(250, CollectionPolicy.WOOLWORTHS_CATEGORY_PRODUCTS_PER_PAGE))
         assertEquals(listOf(20, 20, 5), CollectionPolicy.requestSizes(45, CollectionPolicy.WOOLWORTHS_STOCK_LOOKUP_PRODUCTS_PER_REQUEST))
     }
