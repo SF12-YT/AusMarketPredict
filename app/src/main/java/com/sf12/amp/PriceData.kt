@@ -252,6 +252,18 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
         return rows
     }
 
+    fun latestObservation(productId: Long): PriceObservation? =
+        readableDatabase.rawQuery(
+            """SELECT observed_at, price_cents, was_price_cents, promo, store_code, source
+               FROM observations WHERE product_id=? ORDER BY observed_at DESC LIMIT 1""",
+            arrayOf(productId.toString())
+        ).use { c ->
+            if (!c.moveToFirst()) null else PriceObservation(
+                c.getLong(0), c.getInt(1), if (c.isNull(2)) null else c.getInt(2),
+                c.getInt(3) == 1, c.nullString(4), c.getString(5)
+            )
+        }
+
     private fun android.database.Cursor.nullString(index: Int): String? =
         if (isNull(index)) null else getString(index)
 }
