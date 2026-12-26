@@ -1,48 +1,34 @@
-# Provider setup
+# Direct retailer feed setup
 
-## 1. Get a provider key
+AMP connects directly to the retailer product-search interfaces. There is no Scavio integration, third-party API key, paid credit balance or external provider account.
 
-AMP's live search integration uses Scavio. Create a provider API key through its dashboard and keep it private. Do not paste the key into GitHub, an issue, a commit, or a screenshot.
+## Configure
 
-The provider documents a one-time free allowance of 50 credits. Search requests for both supported retailers cost one credit each. AMP caps each retailer at ten requests per run, so a run with both feeds enabled can use up to 20 credits. The free allowance is not a recurring weekly allowance.
+1. Open **Settings** in AMP.
+2. Enable Coles, Woolworths, or both.
+3. Save, then press **Sync now** to start a collection.
+4. AMP schedules a best-effort weekly run for Wednesday at 8:00 AM local time.
 
-## 2. Configure AMP
+No retailer passwords, session cookies or credentials are embedded in the APK or repository.
 
-1. Install AMP and open **Settings** in the **Price Data** panel.
-2. Paste the provider API key into the masked field.
-3. Select only retailer feeds whose current terms and permissions allow your intended use.
-4. Choose a Coles store ID if the default visitor store is not the one relevant to your prices.
-5. Save settings.
-6. Press **Sync now** to start the first run while connected to the internet.
+## Collection behaviour
 
-The key is encrypted using Android Keystore and saved on the device. AMP does not embed a provider key in its APK or source repository.
+- The collector searches several grocery terms and deduplicates by retailer product identifier.
+- It saves up to 250 distinct products per retailer per run, subject to retailer responses and the ten-request cap.
+- Requests are serialised with at least five seconds between request starts.
+- Price, previous price when present, product identity, timestamp, promotion indication and source are saved as observations.
+- Observations are append-only. Saved forecasts are evaluated against later observations; completed errors feed the existing bounded correction logic.
+- A denied or rate-limited retailer request stops that run. AMP does not rotate identities or bypass access controls.
 
-## 3. Understand what is collected
+## Price context and availability
 
-- Coles search returns store-specific listed prices for the selected Coles store.
-- Woolworths search returns the online visitor price. It is not a store-specific or Everyday Rewards member price.
-- AMP searches several grocery terms, deduplicates results and saves up to 250 distinct products per enabled retailer.
-- A completed sync appends the dated observations to local SQLite history. It does not create historic prices for dates before the first collection.
-- The weekly job targets Wednesday at 8:00 AM local time, but Android may defer it until network and system conditions permit.
+Retailer website interfaces can change without notice. Coles uses a changing Next.js build identifier, which AMP discovers from the homepage before searching. Woolworths uses its own JSON product-search endpoint. These are website interfaces, not guaranteed stable public developer APIs.
 
-## 4. Source terms matter
+Prices can vary by store, location, customer state and promotion eligibility. AMP records the price context returned by the retailer and does not invent missing fields.
 
-Scavio is a third-party API. Its terms say the returned data originates from third-party platforms and that the API user must comply with those platforms' terms.
+## Troubleshooting
 
-Coles' website terms restrict use to personal purposes unless Coles gives written consent and include restrictions on copying and excessive load. Woolworths' terms prohibit automated retrieval mechanisms; leave that feed off unless you have written permission covering the proposed retrieval and retention.
-
-Links:
-- [Scavio API documentation](https://scavio.dev/docs/api-reference)
-- [Scavio terms](https://scavio.dev/terms)
-- [Coles website terms](https://www.coles.com.au/important-information/terms/website-terms-conditions)
-- [Woolworths online terms](https://www.woolworths.com.au/shop/services/terms-and-conditions)
-
-## 5. If a sync fails
-
-- **401:** The provider key was rejected; check the key saved in Settings.
-- **402:** The provider credit balance is exhausted. AMP stops; CSV import remains available.
-- **403:** The provider denied the request. Do not try to bypass the denial.
-- **429:** The provider rate-limited the request. AMP stops without evading the limit.
-- **Network error:** WorkManager may make a small, bounded retry; a later manual or scheduled run can try again.
-
-You can remove the saved key from Settings at any time.
+- **401/403:** The retailer refused the request; AMP stops that run.
+- **429:** The retailer rate-limited the request; AMP stops that run.
+- **Build ID / response format error:** The retailer website may have changed and the adapter parser may need an update.
+- **Network error:** WorkManager may make a small bounded retry.
