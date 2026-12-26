@@ -27,7 +27,8 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { AmpApp(AmpDatabase(applicationContext)) }
+        val database = AmpDatabase(applicationContext)
+        setContent { AmpApp(database) }
     }
 }
 
@@ -222,6 +223,3 @@ private fun ProductCard(product: AmpProduct, onClick: () -> Unit) {
 private fun money(cents: Int): String = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-AU")).format(cents / 100.0)
 private fun formatDate(timestamp: Long): String = SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag("en-AU")).format(Date(timestamp))
 
-private fun MainActivity.contextResolverRead(uri: android.net.Uri): String =
-    contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-        ?: error("Unable to open selected file")
