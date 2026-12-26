@@ -55,7 +55,7 @@ fun SyncSettingsDialog(onDismiss: () -> Unit, onSaved: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text("Coles store ID") },
-                    supportingText = { Text("Stored as store context; the response determines the actual price context.") }
+                    supportingText = { Text("Saved locally for future store-specific support. Current Coles search uses the website's default store context.") }
                 )
                 HorizontalDivider()
                 Text("Woolworths", fontWeight = FontWeight.Bold)
