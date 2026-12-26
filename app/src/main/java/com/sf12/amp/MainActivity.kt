@@ -14,7 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.Modifier\nimport androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AmpApp(database: AmpDatabase) {
-    var retailer by remember { mutableStateOf(Retailer.COLES) }
+    val context = LocalContext.current\n    var retailer by remember { mutableStateOf(Retailer.COLES) }
     var query by remember { mutableStateOf("") }
     var products by remember { mutableStateOf(database.search(retailer, "")) }
     var selected by remember { mutableStateOf<AmpProduct?>(null) }
@@ -49,7 +49,7 @@ private fun AmpApp(database: AmpDatabase) {
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
-                val csv = this@AmpApp.contextResolverRead(uri)
+                val csv = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Unable to open selected file")
                 val (rows, invalid) = AmpCsvImporter.parse(csv)
                 val matchingRetailerRows = rows.filter { it.retailer == retailer }
                 val result = database.importRows(matchingRetailerRows)
@@ -90,10 +90,10 @@ private fun AmpApp(database: AmpDatabase) {
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     RetailerChip("Coles", retailer == Retailer.COLES, Modifier.weight(1f)) {
-                        retailer = Retailer.COLES; selected = null; query = ""; refresh()
+                        retailer = Retailer.COLES; selected = null; query = ""; products = database.search(Retailer.COLES, "")
                     }
                     RetailerChip("Woolworths", retailer == Retailer.WOOLWORTHS, Modifier.weight(1f)) {
-                        retailer = Retailer.WOOLWORTHS; selected = null; query = ""; refresh()
+                        retailer = Retailer.WOOLWORTHS; selected = null; query = ""; products = database.search(Retailer.WOOLWORTHS, "")
                     }
                 }
 
