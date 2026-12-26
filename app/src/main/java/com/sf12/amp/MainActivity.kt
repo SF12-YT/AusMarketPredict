@@ -53,12 +53,12 @@ private fun AmpApp(database: AmpDatabase) {
             delay(1200)
         }
     }
-    var retailer by remember { mutableStateOf(Retailer.COLES) }
+    var retailer by remember { mutableStateOf(Retailer.WOOLWORTHS) }
     var query by remember { mutableStateOf("") }
     var products by remember { mutableStateOf(database.search(retailer, "")) }
     var selected by remember { mutableStateOf<AmpProduct?>(null) }
     var history by remember { mutableStateOf<List<PriceObservation>>(emptyList()) }
-    var notice by remember { mutableStateOf("Enable a retailer feed in Settings or import a sourced CSV.") }
+    var notice by remember { mutableStateOf("Enable the Woolworths feed in Settings or import sourced Woolworths observations.") }
     var invalidRows by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(syncMessage) {
@@ -128,7 +128,7 @@ private fun AmpApp(database: AmpDatabase) {
                         if (lastSyncAt > 0L) {
                             Text("Last completed ${formatDateTime(lastSyncAt)} · $lastImported new observations", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                         }
-                        Text("Up to 250 distinct products per enabled retailer · Wednesday 8:00 AM target (Android may defer)", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        Text("Up to 250 distinct Woolworths products per run · Wednesday 8:00 AM target (Android may defer)", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
@@ -142,15 +142,6 @@ private fun AmpApp(database: AmpDatabase) {
                             ) { Text(if (feedsEnabled) "Sync now" else "Connect feed") }
                             OutlinedButton(onClick = { showSettings = true }) { Text("Settings") }
                         }
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    RetailerChip("Coles", retailer == Retailer.COLES, Modifier.weight(1f)) {
-                        retailer = Retailer.COLES; selected = null; query = ""; products = database.search(Retailer.COLES, "")
-                    }
-                    RetailerChip("Woolworths", retailer == Retailer.WOOLWORTHS, Modifier.weight(1f)) {
-                        retailer = Retailer.WOOLWORTHS; selected = null; query = ""; products = database.search(Retailer.WOOLWORTHS, "")
                     }
                 }
 
@@ -268,20 +259,6 @@ private fun EmptyState() {
             Text("No observed prices yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("AMP no longer displays invented sample prices. Import a CSV containing real observations for this supermarket. Each dated observation is retained for historical analysis.", color = Color.LightGray)
             Text("Required CSV columns: retailer, product_key, name, price, observed_at", color = Color(0xFF9BC5FF), style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun RetailerChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Surface(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) Color(0xFF24466D) else Color(0xFF171E29),
-        border = BorderStroke(1.dp, if (selected) Color(0xFF83B7FF) else Color(0xFF303B4B))
-    ) {
-        Box(Modifier.padding(vertical = 13.dp), contentAlignment = Alignment.Center) {
-            Text(label, fontWeight = FontWeight.SemiBold)
         }
     }
 }

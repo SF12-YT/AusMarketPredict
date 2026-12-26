@@ -1,10 +1,6 @@
 package com.sf12.amp
 
 import android.content.Context
-import android.content.SharedPreferences
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -19,16 +15,11 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.KeyStore
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.ZonedDateTime
 import java.time.temporal.TemporalAdjusters
 import java.util.concurrent.TimeUnit
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,27 +34,21 @@ object LegacyProviderCleanup {
     }
 }
 
-/** User-controlled retailer switches and Coles store selection. */
+/** User-controlled Woolworths feed switch. */
 class AmpSyncSettings(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun colesEnabled(): Boolean = prefs.getBoolean("coles_enabled", false)
     fun woolworthsEnabled(): Boolean = prefs.getBoolean("woolworths_enabled", false)
-    fun colesPostcode(): String = prefs.getString("coles_postcode", "2000").orEmpty().ifBlank { "2000" }
 
-    fun save(
-        colesEnabled: Boolean,
-        woolworthsEnabled: Boolean,
-        colesPostcode: String
-    ) {
+    fun save(woolworthsEnabled: Boolean) {
         prefs.edit()
-            .putBoolean("coles_enabled", colesEnabled)
             .putBoolean("woolworths_enabled", woolworthsEnabled)
-            .putString("coles_postcode", colesPostcode.filter(Char::isDigit).take(4).ifBlank { "2000" })
+            .remove("coles_enabled")
+            .remove("coles_postcode")
             .apply()
     }
 
-    fun anyRetailerEnabled(): Boolean = colesEnabled() || woolworthsEnabled()
+    fun anyRetailerEnabled(): Boolean = woolworthsEnabled()
 
     companion object {
         const val PREFS_NAME = "amp_sync_settings"
@@ -135,57 +120,21 @@ object SyncScheduler {
         Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 }
 
-internal object ColesBuildIdExtractor {
-    private val patterns = listOf(
-        Regex("\"buildId\"\\s*:\\s*\"([^\"]+)\""),
-        Regex("'buildId'\\s*:\\s*'([^']+)'"),
-        Regex("/_next/static/([A-Za-z0-9._-]+)/_buildManifest\\.js", RegexOption.IGNORE_CASE),
-        Regex("/_next/static/([A-Za-z0-9._-]+)/_ssgManifest\\.js", RegexOption.IGNORE_CASE),
-        Regex("/_next/data/([A-Za-z0-9._-]+)/", RegexOption.IGNORE_CASE)
-    )
-    private val validId = Regex("[A-Za-z0-9._-]{1,160}")
-
-    fun extract(html: String): String? {
-        if (html.isBlank()) return null
-        for (pattern in patterns) {
-            val candidate = pattern.find(html)?.groupValues?.getOrNull(1) ?: continue
-            if (validId.matches(candidate)) return candidate
-        }
-        return null
-    }
-
-    fun failureMessage(html: String): String {
-        val body = html.lowercase()
-        return when {
-            html.isBlank() ->
-                "Coles returned an empty homepage response; retry when the website is reachable."
-            listOf("incapsula", "imperva", "_incapsula_resource", "px-captcha",
-                "request unsuccessful", "access denied", "verify you are human")
-                .any { body.contains(it) } ->
-                "Coles returned a traffic-security challenge instead of its storefront page."
-            listOf("waiting room", "virtual queue", "queue-it").any { body.contains(it) } ->
-                "Coles returned its online waiting-room page instead of storefront data; retry later."
-            else ->
-                "Coles homepage response (${html.length} characters) did not contain a recognised Next.js build ID."
-        }
-    }
-}
-
 private data class RetailerPage(val rows: List<ImportedPrice>, val hasMore: Boolean)
 private class RetailerHttpException(val status: Int, message: String) : IOException(message)
 
 /** Direct read-only adapters for the retailers' own product-search interfaces. */
+/** Read-only adapter for Woolworths' own product-search interface. */
 private class RetailerClient(private val context: Context) {
     private val cookieManager = java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)
-    private var woolworthsSessionPrimed = false
-    fun search(retailer: Retailer, query: String, page: Int, colesPostcode: String): RetailerPage =
-        if (retailer == Retailer.WOOLWORTHS) searchWoolworths(query, page)
-        else searchColes(query, page, colesPostcode)
+    private var sessionPrimed = false
+
+    fun search(query: String, page: Int): RetailerPage = searchWoolworths(query, page)
 
     private fun searchWoolworths(query: String, page: Int): RetailerPage {
-        if (!woolworthsSessionPrimed) {
+        if (!sessionPrimed) {
             request("https://www.woolworths.com.au/", "GET")
-            woolworthsSessionPrimed = true
+            sessionPrimed = true
         }
         val encoded = java.net.URLEncoder.encode(query, "UTF-8")
         val body = JSONObject().put("Filters", JSONArray()).put("IsSpecial", false)
@@ -197,140 +146,112 @@ private class RetailerClient(private val context: Context) {
             .put("GpBoost", 0).put("GroupEdmVariants", false).put("EnableAdReRanking", false)
         val raw = request("https://www.woolworths.com.au/apis/ui/Search/products", "POST",
             body.toString(), "https://www.woolworths.com.au/shop/search/products?searchTerm=" + encoded)
-        val rows = parseRows(raw, Retailer.WOOLWORTHS, "ONLINE")
+        val rows = parseRows(raw)
         return RetailerPage(rows, rows.size >= 36)
-    }
-
-    private fun searchColes(query: String, page: Int, postcode: String): RetailerPage {
-        val home = request("https://www.coles.com.au/", "GET")
-        val buildId = ColesBuildIdExtractor.extract(home)
-            ?: throw IOException(ColesBuildIdExtractor.failureMessage(home))
-        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-        val url = "https://www.coles.com.au/_next/data/" + buildId +
-            "/en/search/products.json?q=" + encoded + "&page=" + page + "&postcode=" + postcode
-        val raw = request(url, "GET", null, "https://www.coles.com.au/search/products?q=" + encoded)
-        val rows = parseRows(raw, Retailer.COLES, "ONLINE")
-        return RetailerPage(rows, rows.size >= 48)
     }
 
     private fun request(url: String, method: String, body: String? = null, referer: String? = null): String {
         return AmpRequestPacer.execute(context) {
-            val c = URL(url).openConnection() as HttpURLConnection
+            val connection = URL(url).openConnection() as HttpURLConnection
             try {
                 val uri = java.net.URI(url)
                 cookieManager.get(uri, emptyMap()).forEach { (header, values) ->
-                    if (values.isNotEmpty()) c.setRequestProperty(header, values.joinToString("; "))
+                    if (values.isNotEmpty()) connection.setRequestProperty(header, values.joinToString("; "))
                 }
-                c.requestMethod = method
-            c.connectTimeout = 12000
-            c.readTimeout = 20000
-            val isColes = uri.host.equals("coles.com.au", ignoreCase = true) ||
-                uri.host.equals("www.coles.com.au", ignoreCase = true) ||
-                uri.host.endsWith(".coles.com.au", ignoreCase = true)
-            val isColesHomepage = isColes && uri.path == "/"
-            c.setRequestProperty(
-                "Accept",
-                if (isColesHomepage)
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-                else
-                    "application/json, text/plain, */*"
-            )
-            c.setRequestProperty(
-                "User-Agent",
-                if (isColes) runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }
-                    .getOrElse { "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36" }
-                else "AMP-Android/0.3"
-            )
-            c.setRequestProperty("Accept-Language", "en-AU,en;q=0.9")
-            if (isColesHomepage) {
-                c.setRequestProperty("Sec-Fetch-Dest", "document")
-                c.setRequestProperty("Sec-Fetch-Mode", "navigate")
-                c.setRequestProperty("Sec-Fetch-Site", "none")
-                c.setRequestProperty("Upgrade-Insecure-Requests", "1")
-                c.setRequestProperty("Cache-Control", "no-cache")
-            }
-            if (referer != null) c.setRequestProperty("Referer", referer)
-            if (body != null) {
-                c.doOutput = true
-                c.setRequestProperty("Origin", "https://www.woolworths.com.au")
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val status = c.responseCode
-            cookieManager.put(uri, c.headerFields)
-            val stream = if (status in 200..299) c.inputStream else c.errorStream
-            val result = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (status !in 200..299) {
-                val retailer = if (url.contains("woolworths.com.au")) "Woolworths" else "Coles"
-                val message = when (status) {
-                    401, 403 -> retailer + " refused the request (HTTP " + status + ")."
-                    429 -> retailer + " rate-limited AMP (HTTP 429); this run has stopped."
-                    else -> retailer + " returned HTTP " + status + "."
+                connection.requestMethod = method
+                connection.connectTimeout = 12000
+                connection.readTimeout = 20000
+                connection.setRequestProperty("Accept", "application/json, text/plain, */*")
+                connection.setRequestProperty("User-Agent", "AMP-Android/0.3.2")
+                connection.setRequestProperty("Accept-Language", "en-AU,en;q=0.9")
+                if (referer != null) connection.setRequestProperty("Referer", referer)
+                if (body != null) {
+                    connection.doOutput = true
+                    connection.setRequestProperty("Origin", "https://www.woolworths.com.au")
+                    connection.setRequestProperty("Content-Type", "application/json")
+                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 }
-                throw RetailerHttpException(status, message)
+                val status = connection.responseCode
+                cookieManager.put(uri, connection.headerFields)
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val result = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (status !in 200..299) {
+                    val message = when (status) {
+                        401, 403 -> "Woolworths refused the request (HTTP $status)."
+                        429 -> "Woolworths rate-limited AMP (HTTP 429); this run has stopped."
+                        else -> "Woolworths returned HTTP $status."
+                    }
+                    throw RetailerHttpException(status, message)
+                }
+                result
+            } finally {
+                connection.disconnect()
             }
-            result
-            } finally { c.disconnect() }
         }
     }
 
-    private fun parseRows(raw: String, retailer: Retailer, store: String): List<ImportedPrice> {
+    private fun parseRows(raw: String): List<ImportedPrice> {
         val result = mutableListOf<ImportedPrice>()
         val seen = HashSet<String>()
         val observedAt = System.currentTimeMillis()
-        fun walk(v: Any?) {
-            when (v) {
+
+        fun walk(value: Any?) {
+            when (value) {
                 is JSONObject -> {
-                    val idKeys = if (retailer == Retailer.WOOLWORTHS)
-                        listOf("Stockcode", "stockcode", "ProductId", "product_id", "id")
-                    else listOf("productId", "ProductId", "productID", "id", "sku")
-                    val nameKeys = listOf("Name", "name", "DisplayName", "displayName", "title", "Title")
-                    val id = first(v, idKeys)
-                    val name = first(v, nameKeys)
-                    val price = money(v, listOf("Price", "price", "CurrentPrice", "currentPrice"))
+                    val id = first(value, listOf("Stockcode", "stockcode", "ProductId", "product_id", "id"))
+                    val name = first(value, listOf("Name", "name", "DisplayName", "displayName", "title", "Title"))
+                    val price = money(value, listOf("Price", "price", "CurrentPrice", "currentPrice"))
                     if (!id.isNullOrBlank() && !name.isNullOrBlank() && price != null && seen.add(id)) {
-                        val was = money(v, listOf("WasPrice", "wasPrice", "was_price", "OriginalPrice", "originalPrice"))
-                        val barcode = first(v, listOf("Barcode", "barcode", "GTIN", "gtin"))
-                        val brand = first(v, listOf("Brand", "brand", "BrandName", "brandName"))
-                        val unit = first(v, listOf("PackageSize", "packageSize", "Size", "size", "CupString", "cupString"))
+                        val was = money(value, listOf("WasPrice", "wasPrice", "was_price", "OriginalPrice", "originalPrice"))
+                        val barcode = first(value, listOf("Barcode", "barcode", "GTIN", "gtin"))
+                        val brand = first(value, listOf("Brand", "brand", "BrandName", "brandName"))
+                        val unit = first(value, listOf("PackageSize", "packageSize", "Size", "size", "CupString", "cupString"))
                         val promo = (was != null && was > price) ||
-                            listOf("IsOnSpecial", "isOnSpecial", "onSpecial", "isSpecial", "IsSpecial").any { v.optBoolean(it, false) }
-                        result.add(ImportedPrice(retailer, id, barcode, name, brand, unit, observedAt,
-                            price, was, promo, if (retailer == Retailer.COLES) store else "ONLINE",
-                            if (retailer == Retailer.COLES) "Coles website search" else "Woolworths website search"))
+                            listOf("IsOnSpecial", "isOnSpecial", "onSpecial", "isSpecial", "IsSpecial")
+                                .any { value.optBoolean(it, false) }
+                        result.add(ImportedPrice(
+                            Retailer.WOOLWORTHS, id, barcode, name, brand, unit, observedAt,
+                            price, was, promo, "ONLINE", "Woolworths website search"
+                        ))
                     }
-                    val keys = v.keys()
-                    while (keys.hasNext()) walk(v.opt(keys.next()))
+                    val keys = value.keys()
+                    while (keys.hasNext()) walk(value.opt(keys.next()))
                 }
-                is JSONArray -> for (i in 0 until v.length()) walk(v.opt(i))
+                is JSONArray -> for (i in 0 until value.length()) walk(value.opt(i))
             }
         }
+
         walk(JSONObject(raw))
         return result
     }
 
-    private fun first(o: JSONObject, keys: List<String>): String? {
-        for (k in keys) {
-            val v = o.opt(k) ?: continue
-            if (v != JSONObject.NULL && v !is JSONObject && v !is JSONArray) {
-                val s = v.toString().trim()
-                if (s.isNotEmpty() && s != "null") return s
+    private fun first(value: JSONObject, keys: List<String>): String? {
+        for (key in keys) {
+            val item = value.opt(key) ?: continue
+            if (item != JSONObject.NULL && item !is JSONObject && item !is JSONArray) {
+                val string = item.toString().trim()
+                if (string.isNotEmpty() && string != "null") return string
             }
         }
         return null
     }
 
-    private fun money(o: JSONObject, keys: List<String>): Int? {
-        for (k in keys) {
-            val v = o.opt(k) ?: continue
-            val n = when (v) {
-                is JSONObject -> money(v, listOf("amount", "value", "price", "Price"))?.let { BigDecimal(it).divide(BigDecimal(100)) }
-                is Number -> v.toString().toBigDecimalOrNull()
-                is String -> v.replace("$", "").replace(",", "").trim().toBigDecimalOrNull()
+    private fun money(value: JSONObject, keys: List<String>): Int? {
+        for (key in keys) {
+            val item = value.opt(key) ?: continue
+            val amount = when (item) {
+                is JSONObject -> money(item, listOf("amount", "value", "price", "Price"))
+                    ?.let { BigDecimal(it).divide(BigDecimal(100)) }
+                is Number -> item.toString().toBigDecimalOrNull()
+                is String -> item.replace("$", "").replace(",", "").trim().toBigDecimalOrNull()
                 else -> null
             } ?: continue
-            return try { n.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP).intValueExact().takeIf { it >= 0 } }
-            catch (_: Exception) { null }
+            return try {
+                amount.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP)
+                    .intValueExact().takeIf { it >= 0 }
+            } catch (_: Exception) {
+                null
+            }
         }
         return null
     }
@@ -356,63 +277,59 @@ class PriceSyncWorker(appContext: Context, params: WorkerParameters) : Worker(ap
     override fun doWork(): Result {
         val state = SyncStatusStore(applicationContext)
         val settings = AmpSyncSettings(applicationContext)
-        val retailers = buildList {
-            if (settings.colesEnabled()) add(Retailer.COLES)
-            if (settings.woolworthsEnabled()) add(Retailer.WOOLWORTHS)
-        }
-        if (retailers.isEmpty()) {
-            state.update("Enable Coles or Woolworths in Settings before syncing.")
+        if (!settings.woolworthsEnabled()) {
+            state.update("Enable Woolworths in Settings before syncing.")
             return Result.failure()
         }
-        state.update("Connecting directly to retailer product feeds…")
+
+        state.update("Connecting to the Woolworths product feed…")
         val client = RetailerClient(applicationContext)
         val db = AmpDatabase(applicationContext)
-        val pending = mutableListOf<ImportedPrice>()
-        val summaries = mutableListOf<String>()
         try {
-            for (retailer in retailers) {
-                if (isStopped) return Result.failure()
-                state.update("Collecting " + retailer.display + " prices…")
-                val rows = collectRetailer(client, retailer, settings.colesPostcode())
-                pending.addAll(rows)
-                summaries.add(retailer.display + ": " + rows.size + " distinct products")
-            }
+            state.update("Collecting Woolworths prices…")
+            val rows = collectWoolworths(client)
             if (isStopped) return Result.failure()
-            val imported = db.importRows(pending)
-            state.update("Sync complete · " + summaries.joinToString(" · ") + " · " +
-                imported.inserted + " new observations saved", System.currentTimeMillis(), imported.inserted)
+            val imported = db.importRows(rows)
+            state.update(
+                "Sync complete · Woolworths: ${rows.size} distinct products · " +
+                    "${imported.inserted} new observations saved",
+                System.currentTimeMillis(),
+                imported.inserted
+            )
             return Result.success()
         } catch (e: RetailerHttpException) {
-            state.update(e.message ?: "Retailer request failed.")
+            state.update(e.message ?: "Woolworths request failed.")
             return Result.failure()
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             state.update("Sync interrupted; no incomplete batch was saved.")
             return Result.retry()
         } catch (e: IOException) {
-            state.update("Retailer connection failed: " + (e.message ?: "network unavailable"))
+            state.update("Woolworths connection failed: " + (e.message ?: "network unavailable"))
             return if (runAttemptCount < 2) Result.retry() else Result.failure()
         } catch (e: Exception) {
             state.update("Sync failed: " + (e.message ?: e.javaClass.simpleName))
             return Result.failure()
-        } finally { db.close() }
+        } finally {
+            db.close()
+        }
     }
 
-    private fun collectRetailer(client: RetailerClient, retailer: Retailer, postcode: String): List<ImportedPrice> {
+    private fun collectWoolworths(client: RetailerClient): List<ImportedPrice> {
         val queries = listOf("milk", "bread", "eggs", "fruit", "vegetables", "pasta", "cleaning", "toilet paper")
         val products = linkedMapOf<String, ImportedPrice>()
         val more = mutableListOf<String>()
         var count = 0
-        for (q in queries) {
+        for (query in queries) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 8 || isStopped) break
-            val page = client.search(retailer, q, 1, postcode)
+            val page = client.search(query, 1)
             count++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
-            if (page.hasMore) more.add(q)
+            if (page.hasMore) more.add(query)
         }
-        for (q in more) {
+        for (query in more) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 10 || isStopped) break
-            val page = client.search(retailer, q, 2, postcode)
+            val page = client.search(query, 2)
             count++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
         }

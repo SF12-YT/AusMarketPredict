@@ -14,7 +14,6 @@ object CollectionPolicy {
 
     // Observed limits from current public interface research; keep configurable
     // because retailer implementations can change without notice.
-    const val COLES_PRODUCTS_PER_PAGE = 48
     const val WOOLWORTHS_CATEGORY_PRODUCTS_PER_PAGE = 36
     const val WOOLWORTHS_STOCK_LOOKUP_PRODUCTS_PER_REQUEST = 20
 

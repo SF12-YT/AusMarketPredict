@@ -4,8 +4,8 @@ AMP is an Android supermarket price-history and forecasting application.
 
 ## Features
 
-- Direct Coles and Woolworths product-search integrations; no Scavio or paid third-party data provider.
-- Separate retailer product identities, observations and forecasts.
+- Woolworths product-search integration; no Scavio or paid third-party data provider.
+- Separate retailer product identities, observations and forecasts in the local database.
 - Local SQLite storage with append-only price observations.
 - Product search by name, brand or barcode.
 - Catalogue cards show the latest recorded price and observation date.
@@ -17,13 +17,13 @@ AMP is an Android supermarket price-history and forecasting application.
 
 AMP does not create demonstration products, sample prices or invented observations. A new installation starts with an empty catalogue.
 
-## Direct retailer collection
+## Woolworths collection
 
-Open **Settings** and enable Coles and/or Woolworths. No Scavio key or third-party account is required.
+Open **Settings** and enable the Woolworths feed. Coles collection is paused for now and is not requested by the app. Existing Coles rows in an upgraded local database are retained; the forecasting and observation history is not deleted.
 
-The collector searches several grocery terms, deduplicates by retailer product ID, and saves up to 250 distinct products per enabled retailer per run. It makes at most ten requests per retailer per run and enforces at least five seconds between request starts. The weekly job is subject to Android WorkManager and network availability.
+The collector searches several grocery terms, deduplicates by retailer product ID, and saves up to 250 distinct Woolworths products per run. It makes at most ten search requests per run and enforces at least five seconds between request starts. The weekly job is subject to Android WorkManager and network availability.
 
-Retailer website interfaces may change and are not guaranteed stable public developer APIs. AMP stops when a retailer denies or rate-limits a request; it does not evade blocks. Price context depends on the response and can vary by location, store and eligibility.
+The retailer website interface may change and is not a guaranteed stable public developer API. AMP stops when Woolworths denies or rate-limits a request; it does not evade blocks. Price context depends on the response and can vary by location, store and eligibility.
 
 See:
 - [Direct feed setup](docs/provider-setup.md)
