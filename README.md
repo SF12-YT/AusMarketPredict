@@ -26,7 +26,7 @@ There is not yet an authorised live Coles or Woolworths feed connected. The app 
 Coles website terms: https://www.coles.com.au/important-information/terms/website-terms-conditions
 Woolworths online terms: https://www.woolworths.com.au/shop/services/terms-and-conditions
 
-See docs/price-import-format.md for the CSV schema. Weekly Wednesday collection and live source adapters remain to be connected after an authorised data source is selected.
+See docs/price-import-format.md for the CSV schema. Weekly Wednesday collection and live source adapters remain to be connected. The initial pacing policy targets logical batches of 250 products with a minimum five-second gap between every retailer HTTP request; endpoint page limits can require multiple requests per logical batch. See [docs/collection-policy.md](docs/collection-policy.md).
 
 ## Android build
 - Kotlin 2.0.21
