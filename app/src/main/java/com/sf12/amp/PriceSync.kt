@@ -135,6 +135,42 @@ object SyncScheduler {
         Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 }
 
+internal object ColesBuildIdExtractor {
+    private val patterns = listOf(
+        Regex("\"buildId\"\\s*:\\s*\"([^\"]+)\""),
+        Regex("'buildId'\\s*:\\s*'([^']+)'"),
+        Regex("/_next/static/([A-Za-z0-9._-]+)/_buildManifest\\.js", RegexOption.IGNORE_CASE),
+        Regex("/_next/static/([A-Za-z0-9._-]+)/_ssgManifest\\.js", RegexOption.IGNORE_CASE),
+        Regex("/_next/data/([A-Za-z0-9._-]+)/", RegexOption.IGNORE_CASE)
+    )
+    private val validId = Regex("[A-Za-z0-9._-]{1,160}")
+
+    fun extract(html: String): String? {
+        if (html.isBlank()) return null
+        for (pattern in patterns) {
+            val candidate = pattern.find(html)?.groupValues?.getOrNull(1) ?: continue
+            if (validId.matches(candidate)) return candidate
+        }
+        return null
+    }
+
+    fun failureMessage(html: String): String {
+        val body = html.lowercase()
+        return when {
+            html.isBlank() ->
+                "Coles returned an empty homepage response; retry when the website is reachable."
+            listOf("incapsula", "imperva", "_incapsula_resource", "px-captcha",
+                "request unsuccessful", "access denied", "verify you are human")
+                .any { body.contains(it) } ->
+                "Coles returned a traffic-security challenge instead of its storefront page."
+            listOf("waiting room", "virtual queue", "queue-it").any { body.contains(it) } ->
+                "Coles returned its online waiting-room page instead of storefront data; retry later."
+            else ->
+                "Coles homepage response (\${html.length} characters) did not contain a recognised Next.js build ID."
+        }
+    }
+}
+
 private data class RetailerPage(val rows: List<ImportedPrice>, val hasMore: Boolean)
 private class RetailerHttpException(val status: Int, message: String) : IOException(message)
 
@@ -167,8 +203,8 @@ private class RetailerClient(private val context: Context) {
 
     private fun searchColes(query: String, page: Int, postcode: String): RetailerPage {
         val home = request("https://www.coles.com.au/", "GET")
-        val buildId = Regex("\"buildId\"\\s*:\\s*\"([^\"]+)\"").find(home)?.groupValues?.get(1)
-            ?: throw IOException("Coles build identifier was not found in the homepage response.")
+        val buildId = ColesBuildIdExtractor.extract(home)
+            ?: throw IOException(ColesBuildIdExtractor.failureMessage(home))
         val encoded = java.net.URLEncoder.encode(query, "UTF-8")
         val url = "https://www.coles.com.au/_next/data/" + buildId +
             "/en/search/products.json?q=" + encoded + "&page=" + page + "&postcode=" + postcode
@@ -188,9 +224,31 @@ private class RetailerClient(private val context: Context) {
                 c.requestMethod = method
             c.connectTimeout = 12000
             c.readTimeout = 20000
-            c.setRequestProperty("Accept", "application/json, text/plain, */*")
-            c.setRequestProperty("User-Agent", "AMP-Android/0.3")
+            val isColes = uri.host.equals("coles.com.au", ignoreCase = true) ||
+                uri.host.equals("www.coles.com.au", ignoreCase = true) ||
+                uri.host.endsWith(".coles.com.au", ignoreCase = true)
+            val isColesHomepage = isColes && uri.path == "/"
+            c.setRequestProperty(
+                "Accept",
+                if (isColesHomepage)
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                else
+                    "application/json, text/plain, */*"
+            )
+            c.setRequestProperty(
+                "User-Agent",
+                if (isColes) runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }
+                    .getOrElse { "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36" }
+                else "AMP-Android/0.3"
+            )
             c.setRequestProperty("Accept-Language", "en-AU,en;q=0.9")
+            if (isColesHomepage) {
+                c.setRequestProperty("Sec-Fetch-Dest", "document")
+                c.setRequestProperty("Sec-Fetch-Mode", "navigate")
+                c.setRequestProperty("Sec-Fetch-Site", "none")
+                c.setRequestProperty("Upgrade-Insecure-Requests", "1")
+                c.setRequestProperty("Cache-Control", "no-cache")
+            }
             if (referer != null) c.setRequestProperty("Referer", referer)
             if (body != null) {
                 c.doOutput = true
