@@ -222,9 +222,12 @@ private class ScavioClient(private val apiKey: String) {
             val priceCents = cents(item, "price")
             if (productKey.isBlank() || name.isBlank() || priceCents == null) continue
             val wasPriceCents = cents(item, "was_price")
+            val promoTags = item.optJSONArray("promo_tags")
+                ?: item.optJSONArray("promotion_tags")
             val promo = item.optBoolean("on_special", false) ||
                 item.optBoolean("half_price", false) ||
                 item.optBoolean("everyday_rewards_offer", false) ||
+                (promoTags?.length() ?: 0) > 0 ||
                 (wasPriceCents != null && wasPriceCents > priceCents)
             val unit = item.optString("size").takeIf { it.isNotBlank() && it != "null" }
                 ?: item.optString("unit_price_text").takeIf { it.isNotBlank() && it != "null" }
@@ -254,8 +257,8 @@ private class ScavioClient(private val apiKey: String) {
         val connection = (URL("https://api.scavio.dev" + path).openConnection() as HttpURLConnection)
         try {
             connection.requestMethod = "POST"
-            connection.connectTimeout = 20_000
-            connection.readTimeout = 90_000
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 25_000
             connection.doOutput = true
             connection.setRequestProperty("Authorization", "Bearer " + apiKey)
             connection.setRequestProperty("Content-Type", "application/json")
@@ -369,7 +372,7 @@ class PriceSyncWorker(
     ): List<ImportedPrice> {
         val queries = listOf(
             "milk", "bread", "eggs", "fruit", "vegetables",
-            "pasta", "rice", "cereal", "cleaning", "toilet paper"
+            "pasta", "cleaning", "toilet paper"
         )
         val products = linkedMapOf<String, ImportedPrice>()
         val extraPages = mutableListOf<String>()
