@@ -56,6 +56,13 @@ private fun AmpApp(database: AmpDatabase) {
     var notice by remember { mutableStateOf("No live feed connected. Import a permitted price-data CSV to begin.") }
     var invalidRows by remember { mutableIntStateOf(0) }
 
+    LaunchedEffect(syncMessage) {
+        if (syncMessage.startsWith("Sync complete")) {
+            products = database.search(retailer, query)
+            selected?.let { history = database.history(it.id) }
+        }
+    }
+
     fun refresh() {
         products = database.search(retailer, query)
         selected?.let { history = database.history(it.id) }
@@ -113,7 +120,7 @@ private fun AmpApp(database: AmpDatabase) {
                         Text("PRICE DATA", color = Color(0xFF9BC5FF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         Text("Live feed and weekly history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(syncMessage, color = Color(0xFFD0DCEC), style = MaterialTheme.typography.bodySmall)
-                        Text("Target: up to 250 products per enabled retailer · Wednesdays at 8:00 AM local time", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        Text("Target: up to 250 products per enabled retailer · Wednesday 8:00 AM target (Android may defer)", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
