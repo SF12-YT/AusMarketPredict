@@ -31,7 +31,7 @@ private data class Product(
 private val demoProducts = listOf(
     Product("Full Cream Milk 2L", "Dairy Farmers", "9310012000012", "$3.50", "$3.50", "$1.75/L"),
     Product("Rolled Oats 1kg", "Uncle Tobys", "9300605140018", "$4.80", "$5.00", "$0.48/100g"),
-    Product("Greek Yoghurt  со 1kg".replace(" со ", " "), "Farmers Union", "931 yoghurt 001", "$7.00", "$7.20", "$0.70/100g"),
+    Product("Greek Yoghurt 1kg", "Farmers Union", "DEMO-YOGHURT-1KG", "$7.00", "$7.20", "$0.70/100g"),
     Product("Bananas", "Fresh produce", "PRODUCE-BANANA", "$3.50/kg", "$3.90/kg", "per kg")
 )
 
