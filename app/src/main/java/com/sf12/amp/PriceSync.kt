@@ -404,6 +404,6 @@ class PriceSyncWorker(
             val remaining = CollectionPolicy.nextRequestTimeMillis(previousStart) - System.currentTimeMillis()
             if (remaining > 0L) Thread.sleep(remaining)
         }
-        lastRequestStartedAt = System.currentTimeMillis()
+        this.lastRequestStartedAt = System.currentTimeMillis()
     }
 }
