@@ -383,7 +383,7 @@ object AmpForecaster {
             ((last - first) / max(1, recent.size - 1)).coerceIn(-baseline * 0.02, baseline * 0.02)
         } else 0.0
         val projected = (baseline + trend).toInt().coerceAtLeast(0)
-        val deviations = recent.map { abs(it - baseline) }
+        val deviations = recent.map { abs(it - baseline).toInt() }
         val mad = median(deviations).toDouble()
         val spread = max(1.0, mad * 1.4826)
         val confidence = when {
