@@ -32,69 +32,6 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * Stores the Scavio credential encrypted with an AES-GCM key held by Android Keystore.
- * The key is never written to the repository or Android preferences in plaintext.
- */
-class ApiKeyStore(context: Context) {
-    private val prefs = context.getSharedPreferences("amp_secure_settings", Context.MODE_PRIVATE)
-
-    fun isConfigured(): Boolean = !read().isNullOrBlank()
-
-    fun save(apiKey: String) {
-        val value = apiKey.trim()
-        require(value.isNotBlank()) { "API key cannot be empty." }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        val payload = cipher.iv + encrypted
-        prefs.edit().putString(KEY_NAME, Base64.encodeToString(payload, Base64.NO_WRAP)).apply()
-    }
-
-    fun read(): String? {
-        val stored = prefs.getString(KEY_NAME, null) ?: return null
-        return try {
-            val payload = Base64.decode(stored, Base64.NO_WRAP)
-            if (payload.size <= IV_LENGTH) return null
-            val iv = payload.copyOfRange(0, IV_LENGTH)
-            val encrypted = payload.copyOfRange(IV_LENGTH, payload.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(encrypted), Charsets.UTF_8)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    fun clear() {
-        prefs.edit().remove(KEY_NAME).apply()
-    }
-
-    private fun secretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-        )
-        return generator.generateKey()
-    }
-
-    private companion object {
-        const val KEY_ALIAS = "amp_scavio_api_key_v1"
-        const val KEY_NAME = "scavio_api_key"
-        const val IV_LENGTH = 12
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-    }
-}
-
 /** User-controlled retailer switches and Coles store selection. */
 class AmpSyncSettings(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -148,7 +85,7 @@ object SyncScheduler {
     private const val MANUAL_NAME = "amp_manual_price_sync"
 
     fun ensureWeeklyIfReady(context: Context) {
-        val ready = ApiKeyStore(context).isConfigured() && AmpSyncSettings(context).anyRetailerEnabled()
+        val ready = AmpSyncSettings(context).anyRetailerEnabled()
         if (!ready) {
             WorkManager.getInstance(context).cancelUniqueWork(WEEKLY_NAME)
             return
@@ -187,113 +124,133 @@ object SyncScheduler {
         Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 }
 
-private data class ProviderPage(
-    val rows: List<ImportedPrice>,
-    val maxPage: Int,
-    val hasMore: Boolean
-)
+private data class RetailerPage(val rows: List<ImportedPrice>, val hasMore: Boolean)
+private class RetailerHttpException(val status: Int, message: String) : IOException(message)
 
-private class ScavioHttpException(val status: Int, message: String) : IOException(message)
+/** Direct read-only adapters for the retailers' own product-search interfaces. */
+private class RetailerClient {
+    fun search(retailer: Retailer, query: String, page: Int, colesStoreId: String): RetailerPage =
+        if (retailer == Retailer.WOOLWORTHS) searchWoolworths(query, page)
+        else searchColes(query, page, colesStoreId)
 
-/** Scavio's documented JSON endpoints; no retailer website scraping is performed in this app. */
-private class ScavioClient(private val apiKey: String) {
-    fun search(retailer: Retailer, query: String, page: Int, colesStoreId: String): ProviderPage {
-        val retailerPath = if (retailer == Retailer.COLES) "coles" else "woolworths"
-        val body = JSONObject().put("query", query).put("page", page)
-        if (retailer == Retailer.COLES) body.put("store_id", colesStoreId)
-        val response = post("/api/v1/" + retailerPath + "/search", body)
-        val data = response.optJSONObject("data")
-            ?: throw IOException("The data provider returned an unrecognised response.")
-        val items = data.optJSONArray("items") ?: JSONArray()
-        val observedAt = System.currentTimeMillis()
-        val storeCode = if (retailer == Retailer.COLES) {
-            data.optString("store_used", colesStoreId).ifBlank { colesStoreId }
-        } else {
-            "ONLINE"
-        }
-        val rows = ArrayList<ImportedPrice>(items.length())
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            val productKey = when (retailer) {
-                Retailer.COLES -> item.optString("product_id").ifBlank { item.optString("id") }
-                Retailer.WOOLWORTHS -> item.optString("stockcode").ifBlank { item.optString("product_id") }
-            }.trim()
-            val name = item.optString("name").trim()
-            val priceCents = cents(item, "price")
-            if (productKey.isBlank() || productKey == "null" || name.isBlank() || name == "null" || priceCents == null) continue
-            val wasPriceCents = cents(item, "was_price")
-            val promoTags = item.optJSONArray("promo_tags")
-                ?: item.optJSONArray("promotion_tags")
-            val promo = item.optBoolean("on_special", false) ||
-                item.optBoolean("half_price", false) ||
-                item.optBoolean("everyday_rewards_offer", false) ||
-                (promoTags?.length() ?: 0) > 0 ||
-                (wasPriceCents != null && wasPriceCents > priceCents)
-            val unit = item.optString("size").takeIf { it.isNotBlank() && it != "null" }
-                ?: item.optString("unit_price_text").takeIf { it.isNotBlank() && it != "null" }
-            rows += ImportedPrice(
-                retailer = retailer,
-                productKey = productKey,
-                barcode = item.optString("barcode").takeIf { it.isNotBlank() && it != "null" },
-                name = name,
-                brand = item.optString("brand").takeIf { it.isNotBlank() && it != "null" },
-                unit = unit,
-                observedAt = observedAt,
-                priceCents = priceCents,
-                wasPriceCents = wasPriceCents,
-                promo = promo,
-                storeCode = storeCode,
-                source = "Scavio API · " + retailer.display
-            )
-        }
-        return ProviderPage(
-            rows = rows,
-            maxPage = data.optInt("max_page", page).coerceAtLeast(page),
-            hasMore = data.optBoolean("has_more", false)
-        )
+    private fun searchWoolworths(query: String, page: Int): RetailerPage {
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val body = JSONObject().put("Filters", JSONArray()).put("IsSpecial", false)
+            .put("Location", "/shop/search/products?searchTerm=" + encoded)
+            .put("PageNumber", page).put("PageSize", 36).put("SearchTerm", query)
+            .put("SortType", "TraderRelevance").put("IsHideEverydayMarketProducts", false)
+            .put("IsRegisteredRewardCardPromotion", JSONObject.NULL)
+            .put("ExcludeSearchTypes", JSONArray().put("UntraceableVendors"))
+            .put("GpBoost", 0).put("GroupEdmVariants", false).put("EnableAdReRanking", false)
+        val raw = request("https://www.woolworths.com.au/apis/ui/Search/products", "POST",
+            body.toString(), "https://www.woolworths.com.au/shop/search/products?searchTerm=" + encoded)
+        val rows = parseRows(raw, Retailer.WOOLWORTHS, "ONLINE")
+        return RetailerPage(rows, rows.size >= 36)
     }
 
-    private fun post(path: String, body: JSONObject): JSONObject {
-        val connection = (URL("https://api.scavio.dev" + path).openConnection() as HttpURLConnection)
+    private fun searchColes(query: String, page: Int, storeId: String): RetailerPage {
+        val home = request("https://www.coles.com.au/", "GET")
+        val buildId = Regex("\"buildId\"\\s*:\\s*\"([^\"]+)\"").find(home)?.groupValues?.get(1)
+            ?: throw IOException("Coles build identifier was not found in the homepage response.")
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val url = "https://www.coles.com.au/_next/data/" + buildId +
+            "/en/search/products.json?q=" + encoded + "&page=" + page
+        val raw = request(url, "GET")
+        val rows = parseRows(raw, Retailer.COLES, storeId)
+        return RetailerPage(rows, rows.size >= 48)
+    }
+
+    private fun request(url: String, method: String, body: String? = null, referer: String? = null): String {
+        val c = URL(url).openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 15_000
-            connection.doOutput = true
-            connection.setRequestProperty("Authorization", "Bearer " + apiKey)
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("Accept", "application/json")
-            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (status !in 200..299) {
-                val message = when (status) {
-                    401 -> "The Scavio API key was rejected. Check it in Settings."
-                    402 -> "The Scavio credit balance is exhausted. CSV import remains available."
-                    403 -> "The data provider denied this request. Check the provider account and retailer permissions."
-                    429 -> "The data provider rate-limited this run. AMP stopped without retrying."
-                    else -> "The data provider returned HTTP " + status + "."
-                }
-                throw ScavioHttpException(status, message)
+            c.requestMethod = method
+            c.connectTimeout = 12000
+            c.readTimeout = 20000
+            c.setRequestProperty("Accept", "application/json, text/plain, */*")
+            c.setRequestProperty("User-Agent", "AMP-Android/0.3")
+            c.setRequestProperty("Accept-Language", "en-AU,en;q=0.9")
+            if (referer != null) c.setRequestProperty("Referer", referer)
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Origin", "https://www.woolworths.com.au")
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
-            return JSONObject(text)
-        } finally {
-            connection.disconnect()
-        }
+            val status = c.responseCode
+            val stream = if (status in 200..299) c.inputStream else c.errorStream
+            val result = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) {
+                val retailer = if (url.contains("woolworths.com.au")) "Woolworths" else "Coles"
+                val message = when (status) {
+                    401, 403 -> retailer + " refused the request (HTTP " + status + ")."
+                    429 -> retailer + " rate-limited AMP (HTTP 429); this run has stopped."
+                    else -> retailer + " returned HTTP " + status + "."
+                }
+                throw RetailerHttpException(status, message)
+            }
+            return result
+        } finally { c.disconnect() }
     }
 
-    private fun cents(item: JSONObject, key: String): Int? {
-        if (!item.has(key) || item.isNull(key)) return null
-        return try {
-            BigDecimal(item.get(key).toString())
-                .multiply(BigDecimal(100))
-                .setScale(0, RoundingMode.HALF_UP)
-                .intValueExact()
-                .takeIf { it >= 0 }
-        } catch (_: Exception) {
-            null
+    private fun parseRows(raw: String, retailer: Retailer, store: String): List<ImportedPrice> {
+        val result = mutableListOf<ImportedPrice>()
+        val seen = HashSet<String>()
+        val observedAt = System.currentTimeMillis()
+        fun walk(v: Any?) {
+            when (v) {
+                is JSONObject -> {
+                    val idKeys = if (retailer == Retailer.WOOLWORTHS)
+                        listOf("Stockcode", "stockcode", "ProductId", "product_id", "id")
+                    else listOf("productId", "ProductId", "productID", "id", "sku")
+                    val nameKeys = listOf("Name", "name", "DisplayName", "displayName", "title", "Title")
+                    val id = first(v, idKeys)
+                    val name = first(v, nameKeys)
+                    val price = money(v, listOf("Price", "price", "CurrentPrice", "currentPrice"))
+                    if (!id.isNullOrBlank() && !name.isNullOrBlank() && price != null && seen.add(id)) {
+                        val was = money(v, listOf("WasPrice", "wasPrice", "was_price", "OriginalPrice", "originalPrice"))
+                        val barcode = first(v, listOf("Barcode", "barcode", "GTIN", "gtin"))
+                        val brand = first(v, listOf("Brand", "brand", "BrandName", "brandName"))
+                        val unit = first(v, listOf("PackageSize", "packageSize", "Size", "size", "CupString", "cupString"))
+                        val promo = (was != null && was > price) ||
+                            listOf("IsOnSpecial", "isOnSpecial", "onSpecial", "isSpecial", "IsSpecial").any { v.optBoolean(it, false) }
+                        result.add(ImportedPrice(retailer, id, barcode, name, brand, unit, observedAt,
+                            price, was, promo, if (retailer == Retailer.COLES) store else "ONLINE",
+                            if (retailer == Retailer.COLES) "Coles website search" else "Woolworths website search"))
+                    }
+                    val keys = v.keys()
+                    while (keys.hasNext()) walk(v.opt(keys.next()))
+                }
+                is JSONArray -> for (i in 0 until v.length()) walk(v.opt(i))
+            }
         }
+        walk(JSONObject(raw))
+        return result
+    }
+
+    private fun first(o: JSONObject, keys: List<String>): String? {
+        for (k in keys) {
+            val v = o.opt(k) ?: continue
+            if (v != JSONObject.NULL && v !is JSONObject && v !is JSONArray) {
+                val s = v.toString().trim()
+                if (s.isNotEmpty() && s != "null") return s
+            }
+        }
+        return null
+    }
+
+    private fun money(o: JSONObject, keys: List<String>): Int? {
+        for (k in keys) {
+            val v = o.opt(k) ?: continue
+            val n = when (v) {
+                is JSONObject -> money(v, listOf("amount", "value", "price", "Price"))?.let { BigDecimal(it).divide(BigDecimal(100)) }
+                is Number -> v.toString().toBigDecimalOrNull()
+                is String -> v.replace("$", "").replace(",", "").trim().toBigDecimalOrNull()
+                else -> null
+            } ?: continue
+            return try { n.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP).intValueExact().takeIf { it >= 0 } }
+            catch (_: Exception) { null }
+        }
+        return null
     }
 }
 
@@ -313,108 +270,70 @@ private object AmpRequestPacer {
     }
 }
 
-class PriceSyncWorker(
-    appContext: Context,
-    params: WorkerParameters
-) : Worker(appContext, params) {
-
+class PriceSyncWorker(appContext: Context, params: WorkerParameters) : Worker(appContext, params) {
     override fun doWork(): Result {
         val state = SyncStatusStore(applicationContext)
         val settings = AmpSyncSettings(applicationContext)
-        val apiKey = ApiKeyStore(applicationContext).read()
-        if (apiKey.isNullOrBlank()) {
-            state.update("Add a Scavio API key in Settings before syncing.")
-            return Result.failure()
-        }
         val retailers = buildList {
             if (settings.colesEnabled()) add(Retailer.COLES)
             if (settings.woolworthsEnabled()) add(Retailer.WOOLWORTHS)
         }
         if (retailers.isEmpty()) {
-            state.update("Enable at least one retailer in Settings.")
+            state.update("Enable Coles or Woolworths in Settings before syncing.")
             return Result.failure()
         }
-
-        state.update("Connecting to the configured price provider…")
-        val client = ScavioClient(apiKey)
-        val database = AmpDatabase(applicationContext)
-        var importedTotal = 0
-        val detail = mutableListOf<String>()
-        val pendingRows = mutableListOf<ImportedPrice>()
-
+        state.update("Connecting directly to retailer product feeds…")
+        val client = RetailerClient()
+        val db = AmpDatabase(applicationContext)
+        val pending = mutableListOf<ImportedPrice>()
+        val summaries = mutableListOf<String>()
         try {
             for (retailer in retailers) {
                 if (isStopped) return Result.failure()
                 state.update("Collecting " + retailer.display + " prices…")
-                val rows = collectRetailer(
-                    client = client,
-                    retailer = retailer,
-                    colesStoreId = settings.colesStoreId()
-                )
-                pendingRows += rows
-                detail += retailer.display + ": " + rows.size + " distinct products retrieved"
+                val rows = collectRetailer(client, retailer, settings.colesStoreId())
+                pending.addAll(rows)
+                summaries.add(retailer.display + ": " + rows.size + " distinct products")
             }
             if (isStopped) return Result.failure()
-            val imported = database.importRows(pendingRows)
-            importedTotal = imported.inserted
-            val completed = System.currentTimeMillis()
-            val summary = detail.joinToString(" · ") + " · " + importedTotal + " new observations saved"
-            state.update("Sync complete · " + summary, completed, importedTotal)
+            val imported = db.importRows(pending)
+            state.update("Sync complete · " + summaries.joinToString(" · ") + " · " +
+                imported.inserted + " new observations saved", System.currentTimeMillis(), imported.inserted)
             return Result.success()
-        } catch (e: ScavioHttpException) {
-            state.update(e.message ?: "The provider rejected the request.")
+        } catch (e: RetailerHttpException) {
+            state.update(e.message ?: "Retailer request failed.")
             return Result.failure()
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            state.update("Sync paused. It will resume when Android runs the next scheduled attempt.")
-            return if (runAttemptCount < 2) Result.retry() else Result.failure()
+            state.update("Sync interrupted; no incomplete batch was saved.")
+            return Result.retry()
         } catch (e: IOException) {
-            state.update("Network/provider connection failed: " + (e.message ?: "connection unavailable"))
+            state.update("Retailer connection failed: " + (e.message ?: "network unavailable"))
             return if (runAttemptCount < 2) Result.retry() else Result.failure()
         } catch (e: Exception) {
             state.update("Sync failed: " + (e.message ?: e.javaClass.simpleName))
             return Result.failure()
-        } finally {
-            database.close()
-        }
+        } finally { db.close() }
     }
 
-    private fun collectRetailer(
-        client: ScavioClient,
-        retailer: Retailer,
-        colesStoreId: String
-    ): List<ImportedPrice> {
-        val queries = listOf(
-            "milk", "bread", "eggs", "fruit", "vegetables",
-            "pasta", "cleaning", "toilet paper"
-        )
+    private fun collectRetailer(client: RetailerClient, retailer: Retailer, storeId: String): List<ImportedPrice> {
+        val queries = listOf("milk", "bread", "eggs", "fruit", "vegetables", "pasta", "cleaning", "toilet paper")
         val products = linkedMapOf<String, ImportedPrice>()
-        val extraPages = mutableListOf<String>()
-        var requestCount = 0
-        val maxRequests = 10
-
-        // First pass samples different aisles rather than taking all 250 records
-        // from one broad search such as milk.
-        for (query in queries) {
-            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= 8 || isStopped) break
-            val page = AmpRequestPacer.execute(applicationContext) {
-                client.search(retailer, query, 1, colesStoreId)
-            }
-            requestCount++
+        val more = mutableListOf<String>()
+        var count = 0
+        for (q in queries) {
+            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 8 || isStopped) break
+            val page = AmpRequestPacer.execute(applicationContext) { client.search(retailer, q, 1, storeId) }
+            count++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
-            if (page.hasMore && page.maxPage > 1) extraPages += query
+            if (page.hasMore) more.add(q)
         }
-
-        // If overlapping results leave the catalogue short, use at most two extra pages.
-        for (query in extraPages) {
-            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= maxRequests || isStopped) break
-            val next = AmpRequestPacer.execute(applicationContext) {
-                client.search(retailer, query, 2, colesStoreId)
-            }
-            requestCount++
-            next.rows.forEach { products.putIfAbsent(it.productKey, it) }
+        for (q in more) {
+            if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 10 || isStopped) break
+            val page = AmpRequestPacer.execute(applicationContext) { client.search(retailer, q, 2, storeId) }
+            count++
+            page.rows.forEach { products.putIfAbsent(it.productKey, it) }
         }
         return products.values.take(CollectionPolicy.LOGICAL_BATCH_PRODUCTS)
     }
-
 }
