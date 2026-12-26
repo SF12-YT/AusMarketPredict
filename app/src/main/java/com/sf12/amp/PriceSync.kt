@@ -297,12 +297,26 @@ private class ScavioClient(private val apiKey: String) {
     }
 }
 
+/**
+ * Serialises API calls across manual and scheduled workers.
+ * Persisting the last start time preserves the five-second gap after restarts.
+ */
+private object AmpRequestPacer {
+    @Synchronized
+    fun <T> execute(context: Context, action: () -> T): T {
+        val prefs = context.getSharedPreferences("amp_sync_status", Context.MODE_PRIVATE)
+        val previousStart = prefs.getLong("last_request_started_at", 0L)
+        val remaining = CollectionPolicy.nextRequestTimeMillis(previousStart) - System.currentTimeMillis()
+        if (previousStart > 0L && remaining > 0L) Thread.sleep(remaining)
+        prefs.edit().putLong("last_request_started_at", System.currentTimeMillis()).commit()
+        return action()
+    }
+}
+
 class PriceSyncWorker(
     appContext: Context,
     params: WorkerParameters
 ) : Worker(appContext, params) {
-
-    private var lastRequestStartedAt = 0L
 
     override fun doWork(): Result {
         val state = SyncStatusStore(applicationContext)
@@ -383,8 +397,9 @@ class PriceSyncWorker(
         // from one broad search such as milk.
         for (query in queries) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= 8 || isStopped) break
-            waitForRequestSlot()
-            val page = client.search(retailer, query, 1, colesStoreId)
+            val page = AmpRequestPacer.execute(applicationContext) {
+                client.search(retailer, query, 1, colesStoreId)
+            }
             requestCount++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
             if (page.hasMore && page.maxPage > 1) extraPages += query
@@ -393,20 +408,13 @@ class PriceSyncWorker(
         // If overlapping results leave the catalogue short, use at most two extra pages.
         for (query in extraPages) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= maxRequests || isStopped) break
-            waitForRequestSlot()
-            val next = client.search(retailer, query, 2, colesStoreId)
+            val next = AmpRequestPacer.execute(applicationContext) {
+                client.search(retailer, query, 2, colesStoreId)
+            }
             requestCount++
             next.rows.forEach { products.putIfAbsent(it.productKey, it) }
         }
         return products.values.take(CollectionPolicy.LOGICAL_BATCH_PRODUCTS)
     }
 
-    private fun waitForRequestSlot() {
-        val previousStart = this.lastRequestStartedAt
-        if (previousStart > 0L) {
-            val remaining = CollectionPolicy.nextRequestTimeMillis(previousStart) - System.currentTimeMillis()
-            if (remaining > 0L) Thread.sleep(remaining)
-        }
-        this.lastRequestStartedAt = System.currentTimeMillis()
-    }
 }
