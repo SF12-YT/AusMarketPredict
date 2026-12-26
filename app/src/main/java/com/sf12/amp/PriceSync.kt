@@ -299,6 +299,8 @@ class PriceSyncWorker(
     params: WorkerParameters
 ) : Worker(appContext, params) {
 
+    private var lastRequestStartedAt = 0L
+
     override fun doWork(): Result {
         val state = SyncStatusStore(applicationContext)
         val settings = AmpSyncSettings(applicationContext)
@@ -321,6 +323,7 @@ class PriceSyncWorker(
         val database = AmpDatabase(applicationContext)
         var importedTotal = 0
         val detail = mutableListOf<String>()
+        val pendingRows = mutableListOf<ImportedPrice>()
 
         try {
             for (retailer in retailers) {
@@ -331,13 +334,14 @@ class PriceSyncWorker(
                     retailer = retailer,
                     colesStoreId = settings.colesStoreId()
                 )
-                val imported = database.importRows(rows)
-                importedTotal += imported.inserted
-                detail += retailer.display + ": " + rows.size + " products retrieved, " +
-                    imported.inserted + " new observations"
+                pendingRows += rows
+                detail += retailer.display + ": " + rows.size + " distinct products retrieved"
             }
+            if (isStopped) return Result.failure()
+            val imported = database.importRows(pendingRows)
+            importedTotal = imported.inserted
             val completed = System.currentTimeMillis()
-            val summary = detail.joinToString(" · ")
+            val summary = detail.joinToString(" · ") + " · " + importedTotal + " new observations saved"
             state.update("Sync complete · " + summary, completed, importedTotal)
             return Result.success()
         } catch (e: ScavioHttpException) {
@@ -368,43 +372,38 @@ class PriceSyncWorker(
             "pasta", "rice", "cereal", "cleaning", "toilet paper"
         )
         val products = linkedMapOf<String, ImportedPrice>()
-        val extraPages = mutableListOf<Pair<String, Int>>()
+        val extraPages = mutableListOf<String>()
         var requestCount = 0
-        var lastRequestStartedAt = 0L
         val maxRequests = 10
 
-        // First pass deliberately samples different aisles rather than taking all 250
-        // records from a single broad search such as milk.
+        // First pass samples different aisles rather than taking all 250 records
+        // from one broad search such as milk.
         for (query in queries) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= 8 || isStopped) break
-            waitForRequestSlot(lastRequestStartedAt)
-            lastRequestStartedAt = System.currentTimeMillis()
+            waitForRequestSlot()
             val page = client.search(retailer, query, 1, colesStoreId)
             requestCount++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
-            if (page.hasMore && page.maxPage > 1) extraPages += query to page.maxPage
+            if (page.hasMore && page.maxPage > 1) extraPages += query
         }
 
-        // If overlapping search results leave the catalogue short, use at most two
-        // additional pages while respecting the ten-request ceiling per retailer.
-        for ((query, maxPage) in extraPages) {
+        // If overlapping results leave the catalogue short, use at most two extra pages.
+        for (query in extraPages) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || requestCount >= maxRequests || isStopped) break
-            waitForRequestSlot(lastRequestStartedAt)
-            lastRequestStartedAt = System.currentTimeMillis()
+            waitForRequestSlot()
             val next = client.search(retailer, query, 2, colesStoreId)
             requestCount++
             next.rows.forEach { products.putIfAbsent(it.productKey, it) }
-            if (maxPage > 2 && products.size < CollectionPolicy.LOGICAL_BATCH_PRODUCTS) {
-                // A single third page may be useful, but never consume the whole sync on one aisle.
-                extraPages.add(query to maxPage)
-            }
         }
         return products.values.take(CollectionPolicy.LOGICAL_BATCH_PRODUCTS)
     }
 
-    private fun waitForRequestSlot(lastRequestStartedAt: Long) {
-        if (lastRequestStartedAt <= 0L) return
-        val remaining = CollectionPolicy.nextRequestTimeMillis(lastRequestStartedAt) - System.currentTimeMillis()
-        if (remaining > 0L) Thread.sleep(remaining)
+    private fun waitForRequestSlot() {
+        val lastRequestStartedAt = lastRequestStartedAt
+        if (lastRequestStartedAt > 0L) {
+            val remaining = CollectionPolicy.nextRequestTimeMillis(lastRequestStartedAt) - System.currentTimeMillis()
+            if (remaining > 0L) Thread.sleep(remaining)
+        }
+        lastRequestStartedAt = System.currentTimeMillis()
     }
 }
