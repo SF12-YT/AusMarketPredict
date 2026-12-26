@@ -17,6 +17,8 @@ AMP is an Android-first supermarket price-intelligence application for Australia
 - Search by product name, brand or barcode.
 - Deterministic next-week estimate using a recent median baseline, capped trend and median-absolute-deviation interval.
 - Forecast confidence is labelled according to sample count and observed dispersion.
+- Immutable weekly predictions are saved and checked against the next imported observation.
+- Completed prediction errors feed a bounded, shrunken per-product correction; the UI reports MAE, RMSE and signed bias.
 
 The app intentionally starts with an empty catalogue. There are no demonstration prices.
 
@@ -26,7 +28,7 @@ There is not yet an authorised live Coles or Woolworths feed connected. The app 
 Coles website terms: https://www.coles.com.au/important-information/terms/website-terms-conditions
 Woolworths online terms: https://www.woolworths.com.au/shop/services/terms-and-conditions
 
-See docs/price-import-format.md for the CSV schema. Weekly Wednesday collection and live source adapters remain to be connected. The initial pacing policy targets logical batches of 250 products with a minimum five-second gap between every retailer HTTP request; endpoint page limits can require multiple requests per logical batch. See [docs/collection-policy.md](docs/collection-policy.md).
+See [docs/forecast-feedback.md](docs/forecast-feedback.md) for the prediction/check/correction lifecycle. See docs/price-import-format.md for the CSV schema. Weekly Wednesday collection and live source adapters remain to be connected. The initial pacing policy targets logical batches of 250 products with a minimum five-second gap between every retailer HTTP request; endpoint page limits can require multiple requests per logical batch. See [docs/collection-policy.md](docs/collection-policy.md).
 
 ## Android build
 - Kotlin 2.0.21
