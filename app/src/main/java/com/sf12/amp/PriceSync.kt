@@ -49,17 +49,17 @@ class AmpSyncSettings(context: Context) {
 
     fun colesEnabled(): Boolean = prefs.getBoolean("coles_enabled", false)
     fun woolworthsEnabled(): Boolean = prefs.getBoolean("woolworths_enabled", false)
-    fun colesStoreId(): String = prefs.getString("coles_store_id", "7674").orEmpty().ifBlank { "7674" }
+    fun colesPostcode(): String = prefs.getString("coles_postcode", "2000").orEmpty().ifBlank { "2000" }
 
     fun save(
         colesEnabled: Boolean,
         woolworthsEnabled: Boolean,
-        colesStoreId: String
+        colesPostcode: String
     ) {
         prefs.edit()
             .putBoolean("coles_enabled", colesEnabled)
             .putBoolean("woolworths_enabled", woolworthsEnabled)
-            .putString("coles_store_id", colesStoreId.trim().ifBlank { "7674" })
+            .putString("coles_postcode", colesPostcode.filter(Char::isDigit).take(4).ifBlank { "2000" })
             .apply()
     }
 
@@ -142,9 +142,9 @@ private class RetailerHttpException(val status: Int, message: String) : IOExcept
 private class RetailerClient(private val context: Context) {
     private val cookieManager = java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)
     private var woolworthsSessionPrimed = false
-    fun search(retailer: Retailer, query: String, page: Int, colesStoreId: String): RetailerPage =
+    fun search(retailer: Retailer, query: String, page: Int, colesPostcode: String): RetailerPage =
         if (retailer == Retailer.WOOLWORTHS) searchWoolworths(query, page)
-        else searchColes(query, page, colesStoreId)
+        else searchColes(query, page, colesPostcode)
 
     private fun searchWoolworths(query: String, page: Int): RetailerPage {
         if (!woolworthsSessionPrimed) {
@@ -165,13 +165,13 @@ private class RetailerClient(private val context: Context) {
         return RetailerPage(rows, rows.size >= 36)
     }
 
-    private fun searchColes(query: String, page: Int, storeId: String): RetailerPage {
+    private fun searchColes(query: String, page: Int, postcode: String): RetailerPage {
         val home = request("https://www.coles.com.au/", "GET")
         val buildId = Regex("\"buildId\"\\s*:\\s*\"([^\"]+)\"").find(home)?.groupValues?.get(1)
             ?: throw IOException("Coles build identifier was not found in the homepage response.")
         val encoded = java.net.URLEncoder.encode(query, "UTF-8")
         val url = "https://www.coles.com.au/_next/data/" + buildId +
-            "/en/search/products.json?q=" + encoded + "&page=" + page
+            "/en/search/products.json?q=" + encoded + "&page=" + page + "&postcode=" + postcode
         val raw = request(url, "GET", null, "https://www.coles.com.au/search/products?q=" + encoded)
         val rows = parseRows(raw, Retailer.COLES, "ONLINE")
         return RetailerPage(rows, rows.size >= 48)
@@ -315,7 +315,7 @@ class PriceSyncWorker(appContext: Context, params: WorkerParameters) : Worker(ap
             for (retailer in retailers) {
                 if (isStopped) return Result.failure()
                 state.update("Collecting " + retailer.display + " prices…")
-                val rows = collectRetailer(client, retailer, settings.colesStoreId())
+                val rows = collectRetailer(client, retailer, settings.colesPostcode())
                 pending.addAll(rows)
                 summaries.add(retailer.display + ": " + rows.size + " distinct products")
             }
@@ -340,21 +340,21 @@ class PriceSyncWorker(appContext: Context, params: WorkerParameters) : Worker(ap
         } finally { db.close() }
     }
 
-    private fun collectRetailer(client: RetailerClient, retailer: Retailer, storeId: String): List<ImportedPrice> {
+    private fun collectRetailer(client: RetailerClient, retailer: Retailer, postcode: String): List<ImportedPrice> {
         val queries = listOf("milk", "bread", "eggs", "fruit", "vegetables", "pasta", "cleaning", "toilet paper")
         val products = linkedMapOf<String, ImportedPrice>()
         val more = mutableListOf<String>()
         var count = 0
         for (q in queries) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 8 || isStopped) break
-            val page = client.search(retailer, q, 1, storeId)
+            val page = client.search(retailer, q, 1, postcode)
             count++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
             if (page.hasMore) more.add(q)
         }
         for (q in more) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 10 || isStopped) break
-            val page = client.search(retailer, q, 2, storeId)
+            val page = client.search(retailer, q, 2, postcode)
             count++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
         }
