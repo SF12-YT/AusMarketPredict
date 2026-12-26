@@ -1,13 +1,10 @@
 package com.sf12.amp
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -26,60 +23,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun SyncSettingsDialog(
-    onDismiss: () -> Unit,
-    onSaved: () -> Unit
-) {
+fun SyncSettingsDialog(onDismiss: () -> Unit, onSaved: () -> Unit) {
     val context = LocalContext.current
-    val keyStore = remember(context) { ApiKeyStore(context) }
     val settings = remember(context) { AmpSyncSettings(context) }
-    var apiKey by remember { mutableStateOf("") }
     var colesEnabled by remember { mutableStateOf(settings.colesEnabled()) }
     var woolworthsEnabled by remember { mutableStateOf(settings.woolworthsEnabled()) }
     var colesStoreId by remember { mutableStateOf(settings.colesStoreId()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Price feed setup", fontWeight = FontWeight.Bold) },
+        title = { Text("Retailer price feeds", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Provider: Scavio", fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (keyStore.isConfigured()) {
-                        "An API key is already saved encrypted on this device. Enter a new key only to replace it."
-                    } else {
-                        "Add your Scavio API key. AMP encrypts it with Android Keystore and does not store it in the repository."
-                    }
-                )
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Scavio API key") },
-                    visualTransformation = PasswordVisualTransformation()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dashboard.scavio.dev")))
-                    }) { Text("Scavio dashboard") }
-                    TextButton(onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://scavio.dev/docs/coles-search")))
-                    }) { Text("API docs") }
-                }
-
+                Text("Direct retailer connections", fontWeight = FontWeight.SemiBold)
+                Text("AMP connects directly to Coles and Woolworths product-search interfaces. No Scavio account, API key or paid intermediary is used.")
                 HorizontalDivider()
-                Text("Coles feed", fontWeight = FontWeight.Bold)
+                Text("Coles", fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = colesEnabled, onCheckedChange = { colesEnabled = it })
-                    Text("Enable Coles for personal use consistent with Coles' website terms.")
+                    Text("Collect Coles products")
                 }
                 OutlinedTextField(
                     value = colesStoreId,
@@ -87,51 +55,28 @@ fun SyncSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text("Coles store ID") },
-                    supportingText = { Text("Default 7674 is the visitor store. Prices can vary by store.") }
+                    supportingText = { Text("Stored as store context; the response determines the actual price context.") }
                 )
-                TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.coles.com.au/important-information/terms/website-terms-conditions")))
-                }) { Text("Read Coles website terms") }
-
                 HorizontalDivider()
-                Text("Woolworths feed", fontWeight = FontWeight.Bold)
+                Text("Woolworths", fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = woolworthsEnabled, onCheckedChange = { woolworthsEnabled = it })
-                    Column(Modifier.weight(1f)) {
-                        Text("I have written permission for automated retrieval and retention.")
-                        Text(
-                            "Keep this off unless you have that permission. Woolworths' published terms prohibit robots, spiders and other automated retrieval mechanisms.",
-                        )
-                    }
+                    Text("Collect Woolworths products")
                 }
-                TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.woolworths.com.au/shop/services/terms-and-conditions")))
-                }) { Text("Read Woolworths terms") }
-
                 HorizontalDivider()
-                Text(
-                    "Scavio is a third-party provider, not an official retailer API. Its terms leave source-platform conditions with the user. The free allowance is 50 credits once, not weekly. AMP uses up to 10 one-credit searches per retailer per run (up to 20 credits for both), at least five seconds apart, to collect up to 250 distinct products per retailer.",
-                )
-                if (keyStore.isConfigured()) {
-                    TextButton(onClick = {
-                        keyStore.clear()
-                        apiKey = ""
-                        SyncScheduler.ensureWeeklyIfReady(context)
-                        onSaved()
-                    }) { Text("Remove saved API key") }
-                }
+                Text("Collection rules", fontWeight = FontWeight.SemiBold)
+                Text("Up to 250 distinct products per retailer per run; no more than ten search requests per retailer; at least five seconds between request starts.")
+                Text("Automatic collection targets Wednesday at 8:00 AM local time. Android may defer the run until network and system conditions permit.")
+                Text("Price observations are append-only. Existing forecasts are evaluated against later observations and the correction history is retained.")
             }
         },
         confirmButton = {
             Button(onClick = {
-                if (apiKey.isNotBlank()) keyStore.save(apiKey)
                 settings.save(colesEnabled, woolworthsEnabled, colesStoreId)
                 SyncScheduler.ensureWeeklyIfReady(context)
                 onSaved()
             }) { Text("Save settings") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
