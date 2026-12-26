@@ -153,18 +153,19 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
     }
 
     private fun evaluateDueForecasts(db: SQLiteDatabase, productId: Long, observedAt: Long, actualCents: Int) {
-        db.rawQuery("SELECT _id,predicted_cents FROM forecasts WHERE product_id=? AND status='pending' AND target_at<=?",
+        val graceMs = 14L * 24 * 60 * 60 * 1000
+        db.execSQL("UPDATE forecasts SET status='expired' WHERE product_id=? AND status='pending' AND target_at<?",
+            arrayOf(productId, observedAt - graceMs))
+        val due = db.rawQuery(
+            "SELECT _id,predicted_cents FROM forecasts WHERE product_id=? AND status='pending' AND target_at<=? ORDER BY target_at DESC LIMIT 1",
             arrayOf(productId.toString(), observedAt.toString())).use { c ->
-            val due = mutableListOf<Pair<Long, Int>>()
-            while (c.moveToNext()) due += c.getLong(0) to c.getInt(1)
-            due.forEach { (id, predicted) ->
-                val values = ContentValues().apply {
-                    put("status", "evaluated"); put("actual_cents", actualCents)
-                    put("error_cents", actualCents - predicted); put("evaluated_at", observedAt)
-                }
-                db.update("forecasts", values, "_id=?", arrayOf(id.toString()))
-            }
+            if (c.moveToFirst()) c.getLong(0) to c.getInt(1) else null
+        } ?: return
+        val values = ContentValues().apply {
+            put("status", "evaluated"); put("actual_cents", actualCents)
+            put("error_cents", actualCents - due.second); put("evaluated_at", observedAt)
         }
+        db.update("forecasts", values, "_id=?", arrayOf(due.first.toString()))
     }
 
     private fun createNextForecast(db: SQLiteDatabase, productId: Long) {
@@ -180,6 +181,9 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
         if (history.isEmpty()) return
         val newestAt = history.first().observedAt
         val targetAt = newestAt + 7L * 24 * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        // Do not backdate predictions from old CSV history or create already-due predictions.
+        if (newestAt > now || now - newestAt > 10L * 24 * 60 * 60 * 1000 || targetAt <= now) return
         val exists = db.rawQuery("SELECT 1 FROM forecasts WHERE product_id=? AND target_at=?",
             arrayOf(productId.toString(),targetAt.toString())).use { it.moveToFirst() }
         if (exists) return
@@ -190,7 +194,7 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
         val correction = AmpForecastCorrection.correctionCents(errors, history.first().priceCents)
         val expected = (base.expectedCents + correction).coerceAtLeast(0)
         val values = ContentValues().apply {
-            put("product_id",productId); put("created_at",newestAt); put("target_at",targetAt)
+            put("product_id",productId); put("created_at",now); put("target_at",targetAt)
             put("predicted_cents",expected); put("lower_cents",(base.lowerCents+correction).coerceAtLeast(0))
             put("upper_cents",(base.upperCents+correction).coerceAtLeast(expected))
             put("model_version","median-trend-bias-v1"); put("status","pending")
