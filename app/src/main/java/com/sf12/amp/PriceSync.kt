@@ -32,6 +32,17 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Removes the obsolete encrypted provider credential from earlier AMP builds. */
+object LegacyProviderCleanup {
+    fun run(context: Context) {
+        context.getSharedPreferences("amp_secure_settings", Context.MODE_PRIVATE).edit().clear().apply()
+        try {
+            val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (keyStore.containsAlias("amp_scavio_api_key_v1")) keyStore.deleteEntry("amp_scavio_api_key_v1")
+        } catch (_: Exception) { }
+    }
+}
+
 /** User-controlled retailer switches and Coles store selection. */
 class AmpSyncSettings(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
