@@ -399,9 +399,9 @@ class PriceSyncWorker(
     }
 
     private fun waitForRequestSlot() {
-        val lastRequestStartedAt = lastRequestStartedAt
-        if (lastRequestStartedAt > 0L) {
-            val remaining = CollectionPolicy.nextRequestTimeMillis(lastRequestStartedAt) - System.currentTimeMillis()
+        val previousStart = this.lastRequestStartedAt
+        if (previousStart > 0L) {
+            val remaining = CollectionPolicy.nextRequestTimeMillis(previousStart) - System.currentTimeMillis()
             if (remaining > 0L) Thread.sleep(remaining)
         }
         lastRequestStartedAt = System.currentTimeMillis()
