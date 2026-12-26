@@ -28,6 +28,7 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LegacyProviderCleanup.run(applicationContext)
         val database = AmpDatabase(applicationContext)
         SyncScheduler.ensureWeeklyIfReady(applicationContext)
         setContent { AmpApp(database) }
