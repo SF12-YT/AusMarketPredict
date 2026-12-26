@@ -128,12 +128,18 @@ private data class RetailerPage(val rows: List<ImportedPrice>, val hasMore: Bool
 private class RetailerHttpException(val status: Int, message: String) : IOException(message)
 
 /** Direct read-only adapters for the retailers' own product-search interfaces. */
-private class RetailerClient {
+private class RetailerClient(private val context: Context) {
+    private val cookieManager = java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)
+    private var woolworthsSessionPrimed = false
     fun search(retailer: Retailer, query: String, page: Int, colesStoreId: String): RetailerPage =
         if (retailer == Retailer.WOOLWORTHS) searchWoolworths(query, page)
         else searchColes(query, page, colesStoreId)
 
     private fun searchWoolworths(query: String, page: Int): RetailerPage {
+        if (!woolworthsSessionPrimed) {
+            request("https://www.woolworths.com.au/", "GET")
+            woolworthsSessionPrimed = true
+        }
         val encoded = java.net.URLEncoder.encode(query, "UTF-8")
         val body = JSONObject().put("Filters", JSONArray()).put("IsSpecial", false)
             .put("Location", "/shop/search/products?searchTerm=" + encoded)
@@ -161,9 +167,14 @@ private class RetailerClient {
     }
 
     private fun request(url: String, method: String, body: String? = null, referer: String? = null): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.requestMethod = method
+        return AmpRequestPacer.execute(context) {
+            val c = URL(url).openConnection() as HttpURLConnection
+            try {
+                val uri = java.net.URI(url)
+                cookieManager.get(uri, emptyMap()).forEach { (header, values) ->
+                    if (values.isNotEmpty()) c.setRequestProperty(header, values.joinToString("; "))
+                }
+                c.requestMethod = method
             c.connectTimeout = 12000
             c.readTimeout = 20000
             c.setRequestProperty("Accept", "application/json, text/plain, */*")
@@ -177,6 +188,7 @@ private class RetailerClient {
                 c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val status = c.responseCode
+            cookieManager.put(uri, c.headerFields)
             val stream = if (status in 200..299) c.inputStream else c.errorStream
             val result = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status !in 200..299) {
@@ -188,8 +200,9 @@ private class RetailerClient {
                 }
                 throw RetailerHttpException(status, message)
             }
-            return result
-        } finally { c.disconnect() }
+            result
+            } finally { c.disconnect() }
+        }
     }
 
     private fun parseRows(raw: String, retailer: Retailer, store: String): List<ImportedPrice> {
@@ -283,7 +296,7 @@ class PriceSyncWorker(appContext: Context, params: WorkerParameters) : Worker(ap
             return Result.failure()
         }
         state.update("Connecting directly to retailer product feeds…")
-        val client = RetailerClient()
+        val client = RetailerClient(applicationContext)
         val db = AmpDatabase(applicationContext)
         val pending = mutableListOf<ImportedPrice>()
         val summaries = mutableListOf<String>()
@@ -323,14 +336,14 @@ class PriceSyncWorker(appContext: Context, params: WorkerParameters) : Worker(ap
         var count = 0
         for (q in queries) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 8 || isStopped) break
-            val page = AmpRequestPacer.execute(applicationContext) { client.search(retailer, q, 1, storeId) }
+            val page = client.search(retailer, q, 1, storeId)
             count++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
             if (page.hasMore) more.add(q)
         }
         for (q in more) {
             if (products.size >= CollectionPolicy.LOGICAL_BATCH_PRODUCTS || count >= 10 || isStopped) break
-            val page = AmpRequestPacer.execute(applicationContext) { client.search(retailer, q, 2, storeId) }
+            val page = client.search(retailer, q, 2, storeId)
             count++
             page.rows.forEach { products.putIfAbsent(it.productKey, it) }
         }
