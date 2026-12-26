@@ -42,9 +42,14 @@ private fun AmpApp(database: AmpDatabase) {
     var apiConfigured by remember { mutableStateOf(ApiKeyStore(context).isConfigured()) }
     var feedsEnabled by remember { mutableStateOf(AmpSyncSettings(context).anyRetailerEnabled()) }
     var syncMessage by remember { mutableStateOf(SyncStatusStore(context).message()) }
+    var lastSyncAt by remember { mutableLongStateOf(SyncStatusStore(context).completedAt()) }
+    var lastImported by remember { mutableIntStateOf(SyncStatusStore(context).lastImported()) }
     LaunchedEffect(Unit) {
         while (true) {
-            syncMessage = SyncStatusStore(context).message()
+            val status = SyncStatusStore(context)
+            syncMessage = status.message()
+            lastSyncAt = status.completedAt()
+            lastImported = status.lastImported()
             delay(1200)
         }
     }
@@ -120,7 +125,10 @@ private fun AmpApp(database: AmpDatabase) {
                         Text("PRICE DATA", color = Color(0xFF9BC5FF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         Text("Live feed and weekly history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(syncMessage, color = Color(0xFFD0DCEC), style = MaterialTheme.typography.bodySmall)
-                        Text("Target: up to 250 products per enabled retailer · Wednesday 8:00 AM target (Android may defer)", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        if (lastSyncAt > 0L) {
+                            Text("Last completed ${formatDateTime(lastSyncAt)} · $lastImported new observations", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text("Up to 250 distinct products per enabled retailer · Wednesday 8:00 AM target (Android may defer)", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
