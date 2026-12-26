@@ -38,6 +38,19 @@ woolworths,456,9300000000002,Oats,Brand,1kg,5.25,,2026-12-23,false,SYD02,license
     }
 
     @Test
+    fun forecastCorrectionLearnsOnlyFromCompletedErrorsAndShrinksThem() {
+        assertEquals(0, AmpForecastCorrection.correctionCents(emptyList(), 400))
+        assertEquals(20, AmpForecastCorrection.correctionCents(listOf(40, 40, 40, 40), 400))
+        assertEquals(-20, AmpForecastCorrection.correctionCents(listOf(-40, -40, -40, -40), 400))
+    }
+
+    @Test
+    fun forecastCorrectionIsBoundedToTenPercentOfCurrentPrice() {
+        assertEquals(100, AmpForecastCorrection.correctionCents(listOf(500, 500, 500, 500, 500, 500, 500, 500), 1000))
+        assertEquals(-100, AmpForecastCorrection.correctionCents(listOf(-500, -500, -500, -500, -500, -500, -500, -500), 1000))
+    }
+
+    @Test
     fun logicalBatchesContainAtMost250Products() {
         assertEquals(listOf(250, 250, 17), CollectionPolicy.logicalBatchSizes(517))
     }
