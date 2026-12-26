@@ -39,7 +39,6 @@ class MainActivity : ComponentActivity() {
 private fun AmpApp(database: AmpDatabase) {
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
-    var apiConfigured by remember { mutableStateOf(ApiKeyStore(context).isConfigured()) }
     var feedsEnabled by remember { mutableStateOf(AmpSyncSettings(context).anyRetailerEnabled()) }
     var syncMessage by remember { mutableStateOf(SyncStatusStore(context).message()) }
     var lastSyncAt by remember { mutableLongStateOf(SyncStatusStore(context).completedAt()) }
@@ -58,7 +57,7 @@ private fun AmpApp(database: AmpDatabase) {
     var products by remember { mutableStateOf(database.search(retailer, "")) }
     var selected by remember { mutableStateOf<AmpProduct?>(null) }
     var history by remember { mutableStateOf<List<PriceObservation>>(emptyList()) }
-    var notice by remember { mutableStateOf("Connect a provider in Settings or import a sourced CSV.") }
+    var notice by remember { mutableStateOf("Enable a retailer feed in Settings or import a sourced CSV.") }
     var invalidRows by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(syncMessage) {
@@ -132,14 +131,14 @@ private fun AmpApp(database: AmpDatabase) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    if (!apiConfigured || !feedsEnabled) showSettings = true
+                                    if (!feedsEnabled) showSettings = true
                                     else {
                                         SyncScheduler.enqueueNow(context)
                                         syncMessage = "Manual sync queued; waiting for an internet connection."
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
-                            ) { Text(if (apiConfigured && feedsEnabled) "Sync now" else "Connect feed") }
+                            ) { Text(if (feedsEnabled) "Sync now" else "Connect feed") }
                             OutlinedButton(onClick = { showSettings = true }) { Text("Settings") }
                         }
                     }
@@ -253,7 +252,6 @@ private fun AmpApp(database: AmpDatabase) {
         SyncSettingsDialog(
             onDismiss = { showSettings = false },
             onSaved = {
-                apiConfigured = ApiKeyStore(context).isConfigured()
                 feedsEnabled = AmpSyncSettings(context).anyRetailerEnabled()
                 syncMessage = SyncStatusStore(context).message()
                 showSettings = false
