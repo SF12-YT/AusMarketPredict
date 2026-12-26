@@ -158,6 +158,8 @@ private fun AmpApp(database: AmpDatabase) {
                                 if (savedForecast.status == "evaluated" && savedForecast.actualCents != null) {
                                     Text("Checked: actual ${money(savedForecast.actualCents)} · error ${money(kotlin.math.abs(savedForecast.errorCents ?: 0))} ${if ((savedForecast.errorCents ?: 0) >= 0) "underpredicted" else "overpredicted"}",
                                         color = Color(0xFF83D6B5))
+                                } else if (savedForecast.status == "expired") {
+                                    Text("Expired: no observation arrived within the 14-day evaluation window.", color = Color(0xFFFFD18A))
                                 } else Text("Awaiting next observation · model ${savedForecast.modelVersion}", color = Color(0xFF9BC5FF))
                             } else if (forecast == null) {
                                 Text("Insufficient history", color = Color(0xFFFFD18A))
