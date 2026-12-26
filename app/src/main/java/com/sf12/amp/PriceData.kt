@@ -113,7 +113,7 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
                     put("price_cents", row.priceCents)
                     put("was_price_cents", row.wasPriceCents)
                     put("promo", if (row.promo) 1 else 0)
-                    put("store_code", row.storeCode)
+                    put("store_code", row.storeCode.orEmpty())
                     put("source", row.source)
                 }
                 val result = db.insertWithOnConflict("observations", null, values, SQLiteDatabase.CONFLICT_IGNORE)
