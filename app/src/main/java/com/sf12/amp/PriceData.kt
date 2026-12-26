@@ -50,7 +50,7 @@ data class PriceForecast(
 )
 
 /** Local, durable store. Observations are append-only and retailer-specific. */
-class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db", null, 1) {
+class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE products (
@@ -79,10 +79,28 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
         """.trimIndent())
         db.execSQL("CREATE INDEX observations_product_time ON observations(product_id, observed_at DESC)")
         db.execSQL("CREATE INDEX products_barcode ON products(barcode)")
+        createForecastTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Schema migrations are added explicitly; never discard historical observations.
+        if (oldVersion < 2) createForecastTable(db)
+        // Historical products and observations are never discarded.
+    }
+
+    private fun createForecastTable(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS forecasts (
+              _id INTEGER PRIMARY KEY AUTOINCREMENT,
+              product_id INTEGER NOT NULL REFERENCES products(_id),
+              created_at INTEGER NOT NULL, target_at INTEGER NOT NULL,
+              predicted_cents INTEGER NOT NULL, lower_cents INTEGER NOT NULL,
+              upper_cents INTEGER NOT NULL, model_version TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending',
+              actual_cents INTEGER, error_cents INTEGER, evaluated_at INTEGER,
+              UNIQUE(product_id, target_at)
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS forecasts_product_target ON forecasts(product_id, target_at DESC)")
     }
 
     @Synchronized
@@ -117,7 +135,15 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
                     put("source", row.source)
                 }
                 val result = db.insertWithOnConflict("observations", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-                if (result == -1L) skipped++ else accepted++
+                if (result == -1L) skipped++ else {
+                    accepted++
+                    evaluateDueForecasts(db, productId, row.observedAt, row.priceCents)
+                }
+            }
+            rows.map { it.retailer.wire to it.productKey }.distinct().forEach { (retailer, key) ->
+                val id = db.rawQuery("SELECT _id FROM products WHERE retailer=? AND product_key=?",
+                    arrayOf(retailer, key)).use { if (it.moveToFirst()) it.getLong(0) else -1L }
+                if (id > 0) createNextForecast(db, id)
             }
             db.setTransactionSuccessful()
         } finally {
@@ -125,6 +151,70 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
         }
         return ImportResult(accepted, skipped)
     }
+
+    private fun evaluateDueForecasts(db: SQLiteDatabase, productId: Long, observedAt: Long, actualCents: Int) {
+        db.rawQuery("SELECT _id,predicted_cents FROM forecasts WHERE product_id=? AND status='pending' AND target_at<=?",
+            arrayOf(productId.toString(), observedAt.toString())).use { c ->
+            val due = mutableListOf<Pair<Long, Int>>()
+            while (c.moveToNext()) due += c.getLong(0) to c.getInt(1)
+            due.forEach { (id, predicted) ->
+                val values = ContentValues().apply {
+                    put("status", "evaluated"); put("actual_cents", actualCents)
+                    put("error_cents", actualCents - predicted); put("evaluated_at", observedAt)
+                }
+                db.update("forecasts", values, "_id=?", arrayOf(id.toString()))
+            }
+        }
+    }
+
+    private fun createNextForecast(db: SQLiteDatabase, productId: Long) {
+        val history = db.rawQuery(
+            "SELECT observed_at,price_cents,was_price_cents,promo,store_code,source FROM observations WHERE product_id=? ORDER BY observed_at DESC LIMIT 52",
+            arrayOf(productId.toString())).use { c ->
+            val rows = mutableListOf<PriceObservation>()
+            while (c.moveToNext()) rows += PriceObservation(c.getLong(0),c.getInt(1),
+                if (c.isNull(2)) null else c.getInt(2),c.getInt(3)==1,
+                if (c.isNull(4)) null else c.getString(4),c.getString(5))
+            rows
+        }
+        if (history.isEmpty()) return
+        val newestAt = history.first().observedAt
+        val targetAt = newestAt + 7L * 24 * 60 * 60 * 1000
+        val exists = db.rawQuery("SELECT 1 FROM forecasts WHERE product_id=? AND target_at=?",
+            arrayOf(productId.toString(),targetAt.toString())).use { it.moveToFirst() }
+        if (exists) return
+        val errors = mutableListOf<Int>()
+        db.rawQuery("SELECT error_cents FROM forecasts WHERE product_id=? AND status='evaluated' ORDER BY evaluated_at DESC LIMIT 12",
+            arrayOf(productId.toString())).use { c -> while(c.moveToNext()) if(!c.isNull(0)) errors += c.getInt(0) }
+        val base = AmpForecaster.forecast(history) ?: return
+        val correction = AmpForecastCorrection.correctionCents(errors, history.first().priceCents)
+        val expected = (base.expectedCents + correction).coerceAtLeast(0)
+        val values = ContentValues().apply {
+            put("product_id",productId); put("created_at",newestAt); put("target_at",targetAt)
+            put("predicted_cents",expected); put("lower_cents",(base.lowerCents+correction).coerceAtLeast(0))
+            put("upper_cents",(base.upperCents+correction).coerceAtLeast(expected))
+            put("model_version","median-trend-bias-v1"); put("status","pending")
+        }
+        db.insertWithOnConflict("forecasts",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun latestForecast(productId: Long): SavedPriceForecast? =
+        readableDatabase.rawQuery("SELECT created_at,target_at,predicted_cents,lower_cents,upper_cents,model_version,status,actual_cents,error_cents FROM forecasts WHERE product_id=? ORDER BY target_at DESC LIMIT 1",
+            arrayOf(productId.toString())).use { c ->
+            if(!c.moveToFirst()) null else SavedPriceForecast(c.getLong(0),c.getLong(1),c.getInt(2),c.getInt(3),
+                c.getInt(4),c.getString(5),c.getString(6),if(c.isNull(7)) null else c.getInt(7),
+                if(c.isNull(8)) null else c.getInt(8))
+        }
+
+    fun forecastAccuracy(productId: Long): ForecastAccuracy =
+        readableDatabase.rawQuery("SELECT error_cents FROM forecasts WHERE product_id=? AND status='evaluated' AND error_cents IS NOT NULL",
+            arrayOf(productId.toString())).use { c ->
+            val errors=mutableListOf<Int>()
+            while(c.moveToNext()) errors += c.getInt(0)
+            if(errors.isEmpty()) ForecastAccuracy(0,null,null,null) else ForecastAccuracy(
+                errors.size, errors.map { abs(it).toDouble() }.average(),
+                sqrt(errors.map { it.toDouble()*it }.average()), errors.average())
+        }
 
     fun search(retailer: Retailer, query: String): List<AmpProduct> {
         val result = mutableListOf<AmpProduct>()
@@ -164,6 +254,25 @@ class AmpDatabase(context: Context) : SQLiteOpenHelper(context, "amp_prices.db",
 
 private fun android.database.Cursor.nullString(index: Int): String? =
     if (isNull(index)) null else getString(index)
+
+data class SavedPriceForecast(
+    val createdAt: Long, val targetAt: Long, val predictedCents: Int, val lowerCents: Int,
+    val upperCents: Int, val modelVersion: String, val status: String,
+    val actualCents: Int?, val errorCents: Int?
+)
+data class ForecastAccuracy(val evaluatedCount: Int, val maeCents: Double?, val rmseCents: Double?, val meanErrorCents: Double?)
+
+object AmpForecastCorrection {
+    fun correctionCents(errorsNewestFirst: List<Int>, currentPriceCents: Int): Int {
+        if(errorsNewestFirst.isEmpty() || currentPriceCents<=0) return 0
+        val sorted=errorsNewestFirst.sorted()
+        val mid=sorted.size/2
+        val median=if(sorted.size%2==0) (sorted[mid-1]+sorted[mid])/2.0 else sorted[mid].toDouble()
+        val shrunk=median * errorsNewestFirst.size.toDouble()/(errorsNewestFirst.size+4.0)
+        val cap=(currentPriceCents*0.10).toInt()
+        return shrunk.toInt().coerceIn(-cap,cap)
+    }
+}
 
 data class ImportedPrice(
     val retailer: Retailer,
