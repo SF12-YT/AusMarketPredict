@@ -31,7 +31,7 @@ fun SyncSettingsDialog(onDismiss: () -> Unit, onSaved: () -> Unit) {
     val settings = remember(context) { AmpSyncSettings(context) }
     var colesEnabled by remember { mutableStateOf(settings.colesEnabled()) }
     var woolworthsEnabled by remember { mutableStateOf(settings.woolworthsEnabled()) }
-    var colesStoreId by remember { mutableStateOf(settings.colesStoreId()) }
+    var colesPostcode by remember { mutableStateOf(settings.colesPostcode()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -50,12 +50,12 @@ fun SyncSettingsDialog(onDismiss: () -> Unit, onSaved: () -> Unit) {
                     Text("Collect Coles products")
                 }
                 OutlinedTextField(
-                    value = colesStoreId,
-                    onValueChange = { colesStoreId = it.filter(Char::isDigit).take(8) },
+                    value = colesPostcode,
+                    onValueChange = { colesPostcode = it.filter(Char::isDigit).take(4) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("Coles store ID") },
-                    supportingText = { Text("Saved locally for future store-specific support. Current Coles search uses the website's default store context.") }
+                    label = { Text("Coles postcode") },
+                    supportingText = { Text("Default: Sydney NSW 2000. AMP passes this postcode as the requested Coles price location; store confirmation is still pending.") }
                 )
                 HorizontalDivider()
                 Text("Woolworths", fontWeight = FontWeight.Bold)
@@ -72,7 +72,7 @@ fun SyncSettingsDialog(onDismiss: () -> Unit, onSaved: () -> Unit) {
         },
         confirmButton = {
             Button(onClick = {
-                settings.save(colesEnabled, woolworthsEnabled, colesStoreId)
+                settings.save(colesEnabled, woolworthsEnabled, colesPostcode)
                 SyncScheduler.ensureWeeklyIfReady(context)
                 onSaved()
             }) { Text("Save settings") }
