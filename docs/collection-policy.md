@@ -1,48 +1,44 @@
-# AMP weekly collection policy
+# AMP collection policy
 
-## Intended schedule
+## Schedule and controls
 
-- Target day: Wednesday, local device time.
-- Logical progress batch: up to 250 distinct product records.
-- Minimum spacing: 5 seconds between every outbound retailer HTTP request.
-- Retailers are processed sequentially, not concurrently.
-- Save each successful page immediately and checkpoint pagination progress.
-- On loss of connectivity, retain the checkpoint and resume when network connectivity returns.
-- On HTTP 429, 403, bot challenge, or repeated server errors, pause the affected retailer and use bounded backoff. Never rotate identities, evade a challenge, or retry continuously.
+- Automatic target: Wednesday at 8:00 AM in the device's local time.
+- WorkManager requires a connected network. Android may defer execution due to battery, standby or scheduling conditions; this is a best-effort schedule, not an exact alarm.
+- A manual **Sync now** action is also available.
+- No live collection runs until an API key is saved and at least one retailer is enabled in Settings.
+- Retailer switches default to off.
 
-## Logical batches vs HTTP pages
+## Provider and request policy
 
-A 250-product logical batch is a progress/reporting unit. It does not mean every retailer endpoint accepts 250 products in one HTTP request.
+AMP uses Scavio's documented search endpoints. Scavio is a third-party provider, not a retailer-operated API. Its terms state that returned data originates from third-party platforms and that the API user remains responsible for those platforms' terms.
 
-Current research indicates these page/request sizes:
+| Endpoint | Products per page | Credits per request | Price context |
+|---|---:|---:|---|
+| Coles search | 48 | 1 | Selected Coles store; default store ID 7674 |
+| Woolworths Australia search | 36 | 1 | Visitor online price; not store-specific or an Everyday Rewards member price |
 
-| Interface | Observed page/request size |
-|---|---:|
-| Coles website Next.js product results | 48 |
-| Woolworths category browse | 36 |
-| Woolworths product-by-stockcode lookup | 20 |
+The collector searches a small set of grocery terms to diversify the catalogue, removes duplicates by retailer product ID, and stops at 250 distinct products per enabled retailer. It makes at most ten search requests per retailer per run. Search results, overlaps and retailer availability mean a run may return fewer than 250 products.
 
-These are observations from independently maintained research, not retailer guarantees. Treat them as configurable ceilings and verify against current first-party responses before enabling a live adapter. Do not increase them merely because a request appears to accept a larger number.
+The app enforces at least five seconds between request starts across manual and scheduled sync jobs. Requests are serialised. It does not increase concurrency, rotate identities, bypass rate limits, or retry access-denied responses.
 
-## Approximate timing for a 25,000-product catalogue
+A run enabling both retailers can consume up to 20 credits (ten requests per retailer). Scavio's free tier is a one-time 50-credit allowance, not a weekly allowance. Failed requests are not charged according to the provider's documentation, but credit cost and availability can change; check the provider's current terms before use.
 
-At five seconds between each HTTP request, excluding retries and processing:
+## Retailer terms and permissions
 
-| Retailer interface | Requests | Approximate request spacing time |
-|---|---:|---:|
-| Coles, 48 per page | 521 | 43m 25s |
-| Woolworths, 36 per page | 695 | 57m 55s |
-| Both sequentially | 1,216 | 1h 41m 20s |
+- **Coles:** Coles' website terms say the website and its content may only be used for personal purposes unless Coles gives express written consent, and restrict copying and excessive load. Enable the feed only for use that complies with the current terms.
+- **Woolworths:** Woolworths' published online terms prohibit automated retrieval mechanisms. The Woolworths toggle is off by default and the app asks the operator to confirm they have written permission for automated retrieval and retention before enabling it. A third-party provider does not itself grant that permission.
 
-The earlier estimate of 8m 20s per retailer assumes 250 products are returned by each HTTP request. That is not supported by the currently identified endpoint limits.
+The Scavio provider integration does not make either source an official retailer feed or waive source-platform conditions.
 
-## Current implementation status
+## Storage, errors and recovery
 
-CollectionPolicy.kt contains the batching and pacing rules and unit tests. The live retailer adapters, catalogue/category enumeration, persistent WorkManager orchestration, and background notification are not yet connected. The app must continue to show no live-feed status until those pieces are implemented and verified. Do not manufacture product records or price observations.
+- Coles and Woolworths products remain separate database identities.
+- Successful data is converted to dated price observations and appended to local SQLite storage; duplicate observation keys are ignored.
+- Each product keeps its retailer product ID, available barcode, name, brand, size, price, was-price, promotion indication, store context, timestamp and provider source.
+- Unavailable or missing prices are not converted to zero-price observations.
+- A sync fetches its enabled retailer results before writing the collected rows. If a request fails partway through, the incomplete run does not write its pending results; a later manual or scheduled run can try again.
+- Authentication, permission, credit and rate-limit errors stop that run. Network failures receive a small bounded WorkManager retry. AMP does not evade blocks or challenges.
 
-## Data handling
+## Scope
 
-- Keep Coles and Woolworths product identities separate.
-- Append dated observations; never overwrite historical prices.
-- Store retailer product ID, barcode when available, observed timestamp, store context, price, was-price, unit price, promotion fields and source attribution.
-- Treat unavailable products as availability observations, not zero-price products.
+This is a search-based collector, not a complete crawl of every product in either supermarket. It collects up to 250 distinct products per retailer from the configured search terms on each run. It does not promise full-store coverage, historical backfill, member-only pricing, store-specific Woolworths pricing or exact Wednesday execution.
