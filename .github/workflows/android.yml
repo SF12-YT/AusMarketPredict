@@ -1,0 +1,67 @@
+name: AMP Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Decode AMP signing keystore
+        if: ${{ secrets.AMP_KEY != '' }}
+        env:
+          AMP_KEY: ${{ secrets.AMP_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/amp-signing"
+          printf '%s' "$AMP_KEY" | base64 --decode > "$RUNNER_TEMP/amp-signing/amp-release.jks"
+          test -s "$RUNNER_TEMP/amp-signing/amp-release.jks"
+          echo "AMP_STORE_FILE=$RUNNER_TEMP/amp-signing/amp-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Build signed release APK
+        if: ${{ secrets.AMP_ALIAS != '' && secrets.AMP_KEYPWD != '' && secrets.AMP_STOREPWD != '' && secrets.AMP_KEY != '' }}
+        env:
+          AMP_ALIAS: ${{ secrets.AMP_ALIAS }}
+          AMP_KEYPWD: ${{ secrets.AMP_KEYPWD }}
+          AMP_STOREPWD: ${{ secrets.AMP_STOREPWD }}
+          AMP_STORE_FILE: ${{ runner.temp }}/amp-signing/amp-release.jks
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: amp-android-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
+          retention-days: 14
